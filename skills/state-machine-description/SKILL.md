@@ -9,3 +9,7 @@ The state machine should be rendered with a clear diagram, including the followi
 - Have the visual flow of the diagram match the left-right / up-down diagram
 
 Finally, explain each transition.
+
+Other things to do:
+- Use normal capitalization
+- If you reference and RFC or other external document, add a link to it
