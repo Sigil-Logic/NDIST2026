@@ -49,6 +49,12 @@ definitions and theory adjustments are `local`.
 A theorem about a strictly boolean condition uses `equal`, not `iff`.  `iff`
 is for a side that is not boolean, as with `member-equal`.
 
+Document each definition and interface theorem in prose: a `:short` string
+where the book uses `define` or XDOC, a comment otherwise.  Say what the
+function computes or what the theorem states, not how it is implemented or
+proved.  Write it before the formal text and compare the two afterwards:
+where they disagree, one of them is wrong.
+
 ## Choosing rules
 
 Choose each rule's class, and whether it is enabled, deliberately.  Enable
@@ -65,6 +71,20 @@ uncommon where `X` appears costs a failed backchain at every `X`: disable
 it, or make it a forward-chaining rule.  Likewise disable a rule that opens
 a stable term into a case split.
 
+## When to split
+
+A proof that needs more than one round of induction (a goal named `*1.1`)
+should be refactored into lemmas that each prove by a single induction.
+
+A proof that splits into hundreds of subgoals, needs more than two or three
+hints, or takes much longer than the events around it is also a sign that
+lemmas are missing: prove one about each function involved.
+
+Keep the terms in a theorem's statement simple, and avoid `let` bindings
+there.  A statement that seems to need them, or that contains any very
+large term, is usually several lemmas, or calls for a new definition that
+names the term.
+
 ## Traps
 
 The mistakes that look like success, beyond those the skill's Prohibitions
@@ -74,6 +94,11 @@ and Failures name:
   total, a statement can be true only because out-of-domain inputs are
   coerced to defaults (`nil`, `0`).  Read what the theorem says about the
   inputs the requirement is about.
+- A vacuous theorem.  A theorem whose hypotheses nothing satisfies proves,
+  with no warning.  It is easiest to miss when a hypothesis is a defined
+  predicate, such as a well-formedness check, that is false of every value
+  by mistake: every theorem that assumes it then proves.  Build by hand one
+  value that satisfies each such predicate, and evaluate it.
 - Trusting the session.  `include-book` of the certified book gives only
   its exported world, without its local lemmas; `ld` of the book runs its
   local events, so later forms see rules that certification would not.
@@ -87,6 +112,11 @@ definitions that open into cases), broad enabled rules with free variables
 or hard hypotheses, and induction on the wrong variable.  A proof that runs
 for minutes is usually missing a lemma rather than short of time.  When you
 do raise a certification bound, record it.
+
+Most books certify in under 10 seconds, some take more like 30, and a few
+take a couple of minutes.  Most sessions need no more than a gigabyte or
+two of memory.  Set the time and memory bounds for a run from these
+figures.
 
 ## Judging a result
 

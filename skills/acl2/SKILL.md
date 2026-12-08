@@ -22,12 +22,15 @@ what was meant, most often with hypotheses that cannot all hold.
 ## Invocation
 
 If an ACL2 MCP server is configured (check `/mcp`), use it for all
-development: it keeps the book's world live between edits and reports
-checkpoints as structured results.  The command line is the fallback for
-development, and what certification runs on in both cases.
+development: it keeps an ACL2 session live between calls, so a failed proof
+can be examined and retried without replaying the book.  The usual server
+is https://github.com/bendyarm/acl2-mcp (`start_session`, `evaluate`,
+`certify_book`).  Without a server, run ACL2 directly from the command
+line; certification runs there in both cases.
 
 ```bash
 echo '(good-bye)' | acl2 2>&1 | grep -m1 'ACL2 Version'   # which ACL2 answers
+acl2 < forms.lsp                        # run a file of forms and exit at the end of input
 timeout 1800 cert.pl -j 4 book.lisp     # certify book.lisp and the books it includes
 ```
 
@@ -46,6 +49,9 @@ timeout 1800 cert.pl -j 4 book.lisp     # certify book.lisp and the books it inc
    text, before writing ACL2.
 3. Write the definitions.  Give each one a guard and verify it; do not test
    at run time what the guard guarantees (use `mbt`, `mbe` or a fixer).
+   Before each definition and each interface theorem, write a sentence or
+   two saying what it means in the requirement's terms, and keep that as
+   its documentation.
 4. Evaluate the definitions on a few inputs to check that they compute what
    the requirement says.  For each theorem that captures a requirement,
    evaluate its hypotheses on concrete values and confirm that they can all
@@ -53,12 +59,12 @@ timeout 1800 cert.pl -j 4 book.lisp     # certify book.lisp and the books it inc
    checks are run in the session and stay out of the book.
 5. Plan each proof before submitting it: which induction, and which lemma
    handles each case.
-6. Develop in a live session on the book.  With an ACL2 MCP server, open a
-   session on the book, edit the file, and sync; when a proof fails, read
-   the key checkpoints, prove the missing lemma, and sync again.  Only if
-   no server is available, use `cert.pl` as the loop: it stops at the first
-   event that fails, and `book.cert.out` holds that event's key
-   checkpoints.
+6. Develop in a live session.  With an ACL2 MCP server, start a session and
+   submit the book's events in order; when a proof fails, read the key
+   checkpoints, prove the missing lemma, add it to the file, and submit
+   again.  Only if no server is available, use `cert.pl` as the loop: it
+   stops at the first event that fails, and `book.cert.out` holds that
+   event's key checkpoints.
 7. Certify with `cert.pl`, under a time bound.  Record the ACL2 version, the
    command and its result, and the hypothesis checks from step 4, in a file
    under version control.
@@ -166,9 +172,10 @@ order.  If the cause is still unknown, say so.
   success, and what makes proofs expensive.  Read it before writing the
   first theorem of a task.
 - Documentation is in the installation, which matters when the web manual
-  cannot be reached.  In a session, `:doc name` prints a topic: ACL2's own
-  topics always, a library's once its book is included.  The sources can
-  be searched with `grep`: ACL2's topics are in
+  cannot be reached.  The bendyarm MCP server searches and prints it with
+  `xdoc_search` and `xdoc_show`.  In a session, `:doc name` prints a topic:
+  ACL2's own topics always, a library's once its book is included.  The
+  sources can be searched with `grep`: ACL2's topics are in
   `books/system/doc/acl2-doc.lisp`, and a library's are the `defxdoc`
   forms and the `:short` and `:long` strings beside its code.
   `(system-books-dir state)` gives the books directory.
