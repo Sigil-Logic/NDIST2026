@@ -1,0 +1,324 @@
+/*
+ * PQ-TFTP's post-quantum layer in Tamarin: F3's handshake and key schedule
+ * (06-design.md D-F3-1, D-F3-2, D-F3-3) and F4's tagged blocks (D-F4-1),
+ * against the Dolev-Yao adversary of ASSUMPTIONS.md A-01 and A-10.
+ *
+ * Every lemma names the requirement it captures.  Lemmas marked
+ * "exists-trace" are calibration: honest runs that must be possible, and
+ * the residual risks the ICD records, which a faithful model must exhibit.
+ *
+ * What is abstracted, and why:
+ *  - The KEM is public-key encryption of a fresh shared secret:
+ *    ct = aenc(ss, pkS), and decapsulation is adec(ct, skS).  Decapsulating
+ *    a ciphertext that was not made for pkS yields the irreducible term
+ *    adec(ct, skS), an unrelated value only the key holder can compute.
+ *    That is ML-KEM's implicit rejection (pqt_crypto.h, kem_decaps).  The
+ *    KEM is as binding as encryption is; a weaker KEM is not modelled.
+ *  - The session id th[0..8) is trunc8(th), a free function: the model
+ *    treats 64 bits as collision-free.
+ *  - KDF and MAC are free functions; a tag verifies by recomputation.
+ *  - A request is its filename and requested options, as public terms; the
+ *    agreed values are one public term the server chooses.  B of D-F3-3 is
+ *    the tuple of these, the session id, and the transfer nonce.  Lower-
+ *    casing and option sorting, which make some octet changes harmless, are
+ *    not modelled: every change to B is a change of meaning here.
+ *  - TIDs, timers, retransmission, the session table's size and lifetime
+ *    (D-F3-4), and wiping (PQT-REQ-311) are not modelled.  None is a
+ *    secrecy or authentication property.
+ *
+ * Copyright (C) 2026.  Derived from the PQ-TFTP Digital ICD,
+ * CC BY-NC-SA 4.0.
+ */
+theory PQTFTP
+begin
+
+builtins: asymmetric-encryption, hashing
+functions: kdf/3, mac/2, trunc8/1
+
+/* ------------------------------------------------------------------------
+ * Trust anchors (PQT-REQ-301, A-03, A-04)
+ * --------------------------------------------------------------------- */
+
+// An update server with its KEM key pair.  The public key is a trust
+// anchor: published, and installed in devices before deployment.
+rule Server_Setup:
+    [ Fr(~skS) ]
+  --[ ServerKey($S, pk(~skS)), OnlyOnce($S) ]->
+    [ !Ltk($S, ~skS), !Anchor($S, pk(~skS)), Out(pk(~skS)) ]
+
+// The adversary may obtain a server's secret key (A-04 broken).
+rule Reveal_Server_Key:
+    [ !Ltk($S, skS) ]
+  --[ RevealS($S) ]->
+    [ Out(skS) ]
+
+/* ------------------------------------------------------------------------
+ * F3: the handshake (D-F3-1) and its key schedule (D-F3-2)
+ * --------------------------------------------------------------------- */
+
+// The device: fresh nonce N, fresh shared secret ss (the KEM's output for
+// fresh entropy E), KEMINIT(N, ct).  Its policy is PQRequired or not.
+rule Device_KemInit:
+    let ct = aenc(~ss, pkS)
+    in
+    [ !Anchor($S, pkS), Fr(~D), Fr(~N), Fr(~ss) ]
+  --[ DevStart(~D, $S), Policy(~D, $pol) ]->
+    [ DevWait(~D, $S, pkS, ~N, ~ss, ct, $pol), Out(<'KEMINIT', ~N, ct>) ]
+
+// The server answers every well-formed KEMINIT (D-F3-4), tampered or not:
+// decapsulation never fails.
+rule Server_KemInit:
+    let ss      = adec(ct, ~skS)
+        th      = h(<'PQT-v1 transcript', h(pk(~skS)), N, ct>)
+        sid     = trunc8(th)
+        Ks      = kdf(ss, 'PQT-v1 session', th)
+        Kc      = kdf(Ks, 'PQT-v1 confirm', 'eps')
+        confirm = mac(Kc, sid)
+    in
+    [ !Ltk($S, ~skS), In(<'KEMINIT', N, ct>) ]
+  --[ SrvSession($S, sid, Ks) ]->
+    [ !SrvSess($S, sid, Ks), Out(<'KEMREPLY', sid, confirm>) ]
+
+// The device checks sid and confirm (PQT-REQ-304), then ESTABLISHED.
+rule Device_Established:
+    let th  = h(<'PQT-v1 transcript', h(pkS), N, ct>)
+        sid = trunc8(th)
+        Ks  = kdf(ss, 'PQT-v1 session', th)
+        Kc  = kdf(Ks, 'PQT-v1 confirm', 'eps')
+    in
+    [ DevWait(D, S, pkS, N, ss, ct, pol), In(<'KEMREPLY', sid, mac(Kc, sid)>) ]
+  --[ Established(D, S, sid, Ks) ]->
+    [ !DevSess(D, S, sid, Ks, pol) ]
+
+/* ------------------------------------------------------------------------
+ * F3: the keys of one transfer (D-F3-3), negotiated through F1
+ * --------------------------------------------------------------------- */
+
+// The device requests file f with options ro, and a fresh transfer nonce X
+// (pqnonce), naming its session (pqsid).  Only after ESTABLISHED
+// (PQT-REQ-302).
+rule Device_Request:
+    [ !DevSess(D, S, sid, Ks, pol), Fr(~X) ]
+  --[ DevRequest(D, S, sid, ~X, $f, $ro) ]->
+    [ DevReqSent(D, S, sid, Ks, ~X, $f, $ro), Out(<'RRQ', $f, $ro, sid, ~X>) ]
+
+// The server: a request naming a session it holds.  It agrees values a of
+// its choosing and answers with an OACK echoing pqsid and pqnonce.  Neither
+// packet is tagged; both are bound into the keys.
+rule Server_Request:
+    let B     = <'RRQ', f, ro, $a, sid, X>
+        Kx    = kdf(Ks, 'PQT-v1 transfer', h(B))
+        Kdata = kdf(Kx, 'PQT-v1 data', 'eps')
+        Kack  = kdf(Kx, 'PQT-v1 ack', 'eps')
+    in
+    [ !SrvSess($S, sid, Ks), In(<'RRQ', f, ro, sid, X>) ]
+  --[ SrvStart($S, sid, X, B, Ks) ]->
+    [ !SrvXfer($S, sid, X, B, Kdata, Kack), Out(<'OACK', $a, sid, X>) ]
+
+// The device's OACK check: pqsid and pqnonce echoed unchanged (D-F1-6).
+// The agreed values a are whatever arrived; it derives keys over what it
+// sent and what it agreed, and acknowledges with AACK 0.
+rule Device_Oack:
+    let B     = <'RRQ', f, ro, a, sid, X>
+        Kx    = kdf(Ks, 'PQT-v1 transfer', h(B))
+        Kdata = kdf(Kx, 'PQT-v1 data', 'eps')
+        Kack  = kdf(Kx, 'PQT-v1 ack', 'eps')
+    in
+    [ DevReqSent(D, S, sid, Ks, X, f, ro), In(<'OACK', a, sid, X>) ]
+  --[ DevNegotiated(D, S, sid, X, B, Kdata, Kack), DevAcked(D, sid, X, B, '0') ]->
+    [ !DevXfer(D, S, sid, X, B, Kdata, Kack), Out(<'AACK', '0', mac(Kack, '0')>) ]
+
+/* ------------------------------------------------------------------------
+ * F4: tagged blocks (D-F4-1)
+ * --------------------------------------------------------------------- */
+
+// The server sends block n, payload p, as ADATA.
+rule Server_Send_Block:
+    [ !SrvXfer(S, sid, X, B, Kdata, Kack), Fr(~p) ]
+  --[ SrvSent(S, sid, X, B, $n, ~p) ]->
+    [ Out(<'ADATA', $n, ~p, mac(Kdata, <$n, ~p>)>) ]
+
+// The device accepts an ADATA whose tag verifies (PQT-REQ-401, 403), and
+// answers with AACK n.
+rule Device_Accept_Block:
+    [ !DevXfer(D, S, sid, X, B, Kdata, Kack), In(<'ADATA', n, p, mac(Kdata, <n, p>)>) ]
+  --[ DevAccept(D, S, sid, X, B, n, p), DevAcked(D, sid, X, B, n) ]->
+    [ Out(<'AACK', n, mac(Kack, n)>) ]
+
+// The server accepts an AACK whose tag verifies (PQT-REQ-402).
+rule Server_Accept_Ack:
+    [ !SrvXfer(S, sid, X, B, Kdata, Kack), In(<'AACK', n, mac(Kack, n)>) ]
+  --[ SrvAcceptAck(S, sid, X, B, n), SrvAckKey(S, sid, Kack) ]->
+    [ ]
+
+/* ------------------------------------------------------------------------
+ * The downgrade path (PQT-REQ-309, PQT-TS-02): an OACK without the PQ
+ * options, then plain DATA.  Only a device without PQRequired takes it.
+ * --------------------------------------------------------------------- */
+
+rule Device_Oack_Plain:
+    [ DevReqSent(D, S, sid, Ks, X, f, ro), !DevSess(D, S, sid, Ks, 'optional'),
+      In(<'OACK-PLAIN', a>) ]
+  --[ DevPlain(D) ]->
+    [ !DevPlainXfer(D) ]
+
+rule Device_Accept_Plain_Block:
+    [ !DevPlainXfer(D), In(<'DATA', n, p>) ]
+  --[ DevAcceptPlain(D, n, p) ]->
+    [ ]
+
+restriction OnlyOnce:
+    "All x #i #j. OnlyOnce(x) @ #i & OnlyOnce(x) @ #j ==> #i = #j"
+
+restriction Policies:
+    "All D pol #i. Policy(D, pol) @ #i ==> (pol = 'required' | pol = 'optional')"
+
+/* ========================================================================
+ * Calibration: honest runs are possible
+ * ===================================================================== */
+
+// An honest handshake, transfer, block, and acknowledgment, with no key
+// revealed.  Without this, every lemma below could hold vacuously.
+lemma executable:
+    exists-trace
+    "Ex D S sid X B n p #i #j.
+         DevAccept(D, S, sid, X, B, n, p) @ #i
+       & SrvAcceptAck(S, sid, X, B, n) @ #j
+       & not (Ex #r. RevealS(S) @ #r)"
+
+/* ========================================================================
+ * F3: the handshake
+ * ===================================================================== */
+
+// PQT-REQ-303: the session key is secret unless the server's key is.
+lemma session_key_secrecy:
+    "All D S sid Ks #i.
+         Established(D, S, sid, Ks) @ #i
+       & not (Ex #r. RevealS(S) @ #r)
+       ==> not (Ex #k. K(Ks) @ #k)"
+
+// PQT-REQ-304: a device that reaches ESTABLISHED talked to the holder of
+// the server's key, which computed the same session id and key.
+lemma server_authentication:
+    "All D S sid Ks #i.
+         Established(D, S, sid, Ks) @ #i
+       ==> (Ex #j. SrvSession(S, sid, Ks) @ #j & #j < #i)
+         | (Ex #r. RevealS(S) @ #r & #r < #i)"
+
+// PQT-REQ-303, 305; PQT-TS-03: the session id is a function of a
+// transcript with the device's fresh nonce, so no two handshakes establish
+// the same one, and a recorded KEMREPLY fails a new handshake.
+lemma session_id_unique:
+    "All D1 D2 S1 S2 sid K1 K2 #i #j.
+         Established(D1, S1, sid, K1) @ #i
+       & Established(D2, S2, sid, K2) @ #j
+       ==> #i = #j"
+
+/* ========================================================================
+ * F3 and F4: the transfer
+ * ===================================================================== */
+
+// PQT-REQ-308: the transfer keys are secret.
+lemma transfer_key_secrecy:
+    "All D S sid X B Kd Ka #i.
+         DevNegotiated(D, S, sid, X, B, Kd, Ka) @ #i
+       & not (Ex #r. RevealS(S) @ #r)
+       ==> not (Ex #k. K(Kd) @ #k) & not (Ex #k. K(Ka) @ #k)"
+
+// PQT-REQ-401, 403, 308; PQT-SC-308.1, 308.2; PQT-TS-01: every block the
+// device accepts was sent by the server, in a transfer whose request, agreed
+// values, session, and transfer nonce are exactly the device's (the same B).
+// An altered RRQ or OACK leaves the two ends with different B, and no block
+// is accepted; a block from another transfer has another X, and fails.
+lemma block_integrity_and_binding:
+    "All D S sid X B n p #i.
+         DevAccept(D, S, sid, X, B, n, p) @ #i
+       & not (Ex #r. RevealS(S) @ #r & #r < #i)
+       ==> Ex #j. SrvSent(S, sid, X, B, n, p) @ #j & #j < #i"
+
+// The same, from the server's side: the server that sent the accepted block
+// started its transfer from the device's own request.
+lemma request_agreement:
+    "All D S sid X B n p #i.
+         DevAccept(D, S, sid, X, B, n, p) @ #i
+       & not (Ex #r. RevealS(S) @ #r & #r < #i)
+       ==> Ex f ro a Ks #j #k.
+             DevRequest(D, S, sid, X, f, ro) @ #j
+           & SrvStart(S, sid, X, B, Ks) @ #k
+           & B = <'RRQ', f, ro, a, sid, X>"
+
+// PQT-REQ-402: in a transfer an honest device requested, every AACK the
+// server accepts was sent by that device, in the same transfer (the same B).
+// The hypothesis that a device made the request is not a weakness of the
+// tag: under the one-way authentication of PQT-REQ-312 the adversary may
+// itself be the device, and then it holds the keys (device_not_authenticated
+// below).
+//
+// A first version concluded "... or K(Ka)" instead.  Tamarin falsified it:
+// K(x) in a lemma marks the adversary sending x (rule ISend), not knowing
+// it, so a trace that forges the tag from a revealed server key need never
+// send Ka itself.  The lemma was wrong, not the design.
+lemma ack_integrity:
+    "All S sid X B n D f ro #i #d.
+         SrvAcceptAck(S, sid, X, B, n) @ #i
+       & DevRequest(D, S, sid, X, f, ro) @ #d
+       & not (Ex #r. RevealS(S) @ #r & #r < #i)
+       ==> Ex #j. DevAcked(D, sid, X, B, n) @ #j & #j < #i"
+
+/* ========================================================================
+ * Downgrade (PQT-REQ-309, PQT-TS-02)
+ * ===================================================================== */
+
+// A device with PQRequired never accepts an unauthenticated block.
+lemma no_downgrade_with_pq_required:
+    "All D n p #i.
+         DevAcceptPlain(D, n, p) @ #i
+       ==> Ex #j. Policy(D, 'optional') @ #j"
+
+/* ========================================================================
+ * Calibration: what the ICD says the adversary can still do
+ * ===================================================================== */
+
+// PQT-TS-02: without PQRequired, an on-path adversary strips the PQ options
+// and feeds the device a block the server never sent.
+lemma downgrade_without_pq_required:
+    exists-trace
+    "Ex D n p #i.
+         DevAcceptPlain(D, n, p) @ #i
+       & not (Ex S sid X B #j. SrvSent(S, sid, X, B, n, p) @ #j)"
+
+// PQT-REQ-312, PQT-RR-06: the device is not authenticated.  The adversary
+// completes a handshake and a transfer with the server, and no device took
+// part.
+lemma device_not_authenticated:
+    exists-trace
+    "Ex S sid X B n #i.
+         SrvAcceptAck(S, sid, X, B, n) @ #i
+       & not (Ex D #j. DevStart(D, S) @ #j)
+       & not (Ex #r. RevealS(S) @ #r)"
+
+// PQT-RR-15: a device's request, recorded and replayed to the server while
+// its session lives, starts a second transfer under the same keys.
+lemma replay_to_server:
+    exists-trace
+    "Ex D S sid X B f ro Ks #d #i #j.
+         DevRequest(D, S, sid, X, f, ro) @ #d
+       & SrvStart(S, sid, X, B, Ks) @ #i
+       & SrvStart(S, sid, X, B, Ks) @ #j
+       & not (#i = #j)
+       & (All D2 S2 sid2 f2 ro2 #e. DevRequest(D2, S2, sid2, X, f2, ro2) @ #e ==> #e = #d)
+       & not (Ex #r. RevealS(S) @ #r)"
+
+// No forward secrecy against the server's key: a session's key falls to
+// whoever later obtains the server's secret key and recorded the KEMINIT.
+// Harmless to integrity (the transfer is over) and confidentiality is not
+// claimed (01-conops.md), but worth stating.
+lemma no_forward_secrecy:
+    exists-trace
+    "Ex D S sid Ks #i #r #k.
+         Established(D, S, sid, Ks) @ #i
+       & RevealS(S) @ #r & #i < #r
+       & K(Ks) @ #k
+       & not (Ex #r2. RevealS(S) @ #r2 & #r2 < #i)"
+
+end
