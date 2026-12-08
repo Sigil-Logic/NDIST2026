@@ -1,0 +1,267 @@
+# lexicon.tsv: the domain model's vocabulary, one entry per sense.
+#
+# This file is the single source of the ontology.  gen.py makes the GF
+# lexicon from it, the TLG program reads it at run time, and gen.py makes
+# the Alloy vocabulary from it.  Tab separated; blank lines and lines that
+# begin with # are ignored.  Columns:
+#
+#   kind   form   form2   sort   arg   sem   dom
+#
+#   sort   the sort's name; sem is its Alloy type (Int for Num)
+#   noun   singular; form2 plural; sort; sem is the Alloy subset of the
+#          sort it denotes, or - for the whole sort
+#   adj    form; sort; sem is the Alloy subset of the sort
+#   v2     third person singular; form2 the base form; sort is the
+#          subject's sort, arg the object's; sem is the Alloy relation,
+#          from subject to object, or ~relation for one stored the other
+#          way round (a passive)
+#   v1     third person singular; form2 the base form; sort; sem the set
+#   rn     a relational noun: singular; form2 plural; sort is the owner's
+#          sort, arg the value's; sem the Alloy relation.  rnf is the same
+#          for a functional one: "the R of x" names a single thing
+#   name   a proper name; sort; sem the Alloy atom
+#   var    a variable letter; sort
+#   num    a numeral; sem its value
+#
+# dom is the PQT-DOM entry the sense comes from, or - for vocabulary the
+# entries use without defining.  A word with two senses has two lines:
+# endpoint, secret, outcome, accepts, carries, yields, changes, calls,
+# runs, boots.  The grammars find both; the sorts decide.
+
+sort	Transfer	-	-	-	Transfer	PQT-DOM-001
+sort	Endpoint	-	-	-	Endpoint	PQT-DOM-002
+sort	Address	-	-	-	Address	PQT-DOM-002
+sort	Port	-	-	-	Port	PQT-DOM-007
+sort	File	-	-	-	File	PQT-DOM-001
+sort	Name	-	-	-	Name	PQT-DOM-008
+sort	Packet	-	-	-	Packet	PQT-DOM-013
+sort	Datagram	-	-	-	Datagram	PQT-DOM-013
+sort	Octets	-	-	-	Octets	PQT-DOM-009
+sort	Num	-	-	-	Int	-
+sort	Mode	-	-	-	Mode	PQT-DOM-011
+sort	Direction	-	-	-	Direction	PQT-DOM-012
+sort	Option	-	-	-	Option	PQT-DOM-016
+sort	Agreed	-	-	-	Agreed	PQT-DOM-017
+sort	Outcome	-	-	-	Outcome	PQT-DOM-026
+sort	Key	-	-	-	Key	PQT-DOM-027
+sort	Exchange	-	-	-	Exchange	PQT-DOM-029
+sort	Session	-	-	-	Session	PQT-DOM-031
+sort	Hash	-	-	-	Hash	PQT-DOM-030
+sort	SessionId	-	-	-	SessionId	PQT-DOM-032
+sort	Nonce	-	-	-	Nonce	PQT-DOM-034
+sort	Binding	-	-	-	Binding	PQT-DOM-035
+sort	Tag	-	-	-	Tag	PQT-DOM-037
+sort	Image	-	-	-	Image	PQT-DOM-041
+sort	Class	-	-	-	Class	PQT-DOM-042
+sort	Verdict	-	-	-	Verdict	PQT-DOM-046
+sort	Slot	-	-	-	Slot	PQT-DOM-047
+sort	Record	-	-	-	Record	PQT-DOM-050
+sort	Copy	-	-	-	Copy	PQT-DOM-050
+sort	Program	-	-	-	Program	PQT-DOM-051
+sort	Part	-	-	-	Part	PQT-DOM-056
+sort	Component	-	-	-	Component	PQT-DOM-057
+sort	Element	-	-	-	Element	PQT-DOM-058
+sort	Activity	-	-	-	Activity	PQT-DOM-022
+sort	Step	-	-	-	Step	PQT-DOM-061
+sort	Event	-	-	-	Event	PQT-DOM-061
+sort	Trace	-	-	-	Trace	PQT-DOM-062
+sort	Label	-	-	-	Label	PQT-DOM-062
+sort	Parameter	-	-	-	Parameter	PQT-DOM-063
+sort	Feature	-	-	-	Feature	PQT-DOM-064
+sort	Requirement	-	-	-	Requirement	PQT-DOM-064
+sort	Profile	-	-	-	Profile	PQT-DOM-065
+sort	Claim	-	-	-	Claim	PQT-DOM-065
+
+# The transfer and its roles
+noun	transfer	transfers	Transfer	-	-	PQT-DOM-001
+noun	file	files	File	-	-	PQT-DOM-001
+noun	endpoint	endpoints	Endpoint	-	-	PQT-DOM-002
+noun	endpoint	endpoints	Address	-	-	PQT-DOM-002
+noun	transport address	transport addresses	Address	-	-	PQT-DOM-002
+noun	device	devices	Endpoint	-	Device	PQT-DOM-003
+noun	server	servers	Endpoint	-	Server	PQT-DOM-004
+noun	port	ports	Port	-	-	PQT-DOM-007
+rn	endpoint	endpoints	Transfer	Endpoint	endpoints	PQT-DOM-002
+rn	port	ports	Address	Port	port	PQT-DOM-002
+rnf	initiator	initiators	Transfer	Endpoint	initiator	PQT-DOM-003
+rnf	responder	responders	Transfer	Endpoint	responder	PQT-DOM-004
+rnf	sender	senders	Transfer	Endpoint	sender	PQT-DOM-005
+rnf	receiver	receivers	Transfer	Endpoint	receiver	PQT-DOM-006
+rnf	initiator TID	initiator TIDs	Transfer	Port	initiatorTid	PQT-DOM-007
+rnf	responder TID	responder TIDs	Transfer	Port	responderTid	PQT-DOM-007
+rnf	request	requests	Transfer	Packet	request	PQT-DOM-008
+rnf	outcome	outcomes	Transfer	Outcome	outcome	PQT-DOM-026
+name	the device	-	Endpoint	-	TheDevice	PQT-DOM-003
+name	the server	-	Endpoint	-	TheServer	PQT-DOM-004
+name	port 69	-	Port	-	Port69	PQT-DOM-007
+v2	moves	move	Transfer	File	moves	PQT-DOM-001
+v2	sends	send	Endpoint	Packet	sends	PQT-DOM-003
+v2	receives	receive	Endpoint	Packet	receives	PQT-DOM-004
+v2	goes to	go to	Packet	Port	goesTo	PQT-DOM-007
+v1	gives up	give up	Endpoint	-	GaveUp	PQT-DOM-026
+
+# Packets and fields
+noun	packet	packets	Packet	-	-	PQT-DOM-013
+noun	request	requests	Packet	-	Request	PQT-DOM-008
+noun	RRQ	RRQs	Packet	-	Rrq	PQT-DOM-008
+noun	WRQ	WRQs	Packet	-	Wrq	PQT-DOM-008
+noun	DATA	DATA	Packet	-	Data	PQT-DOM-009
+noun	ACK	ACKs	Packet	-	Ack	PQT-DOM-010
+noun	ERROR	ERRORs	Packet	-	Error	PQT-DOM-014
+noun	OACK	OACKs	Packet	-	Oack	PQT-DOM-018
+noun	ADATA	ADATA	Packet	-	Adata	PQT-DOM-038
+noun	AACK	AACKs	Packet	-	Aack	PQT-DOM-038
+noun	datagram	datagrams	Datagram	-	-	PQT-DOM-013
+noun	block	blocks	Octets	-	-	PQT-DOM-009
+noun	mode	modes	Mode	-	-	PQT-DOM-011
+noun	direction	directions	Direction	-	-	PQT-DOM-012
+noun	read	reads	Transfer	-	Read	PQT-DOM-012
+noun	write	writes	Transfer	-	Write	PQT-DOM-012
+noun	firmware update	firmware updates	Transfer	-	FirmwareUpdate	PQT-DOM-012
+noun	epoch	epochs	Num	-	-	PQT-DOM-044
+adj	final	-	Packet	-	Final	PQT-DOM-021
+adj	full	-	Octets	-	Full	PQT-DOM-009
+adj	empty	-	Octets	-	Empty	PQT-DOM-021
+adj	malformed	-	Datagram	-	Malformed	PQT-DOM-015
+adj	encrypted	-	Packet	-	Encrypted	PQT-DOM-038
+noun	name	names	Name	-	-	PQT-DOM-057
+rnf	filename	filenames	Packet	Name	filename	PQT-DOM-008
+rnf	mode	modes	Packet	Mode	mode	PQT-DOM-011
+rnf	direction	directions	Transfer	Direction	direction	PQT-DOM-012
+rnf	block number	block numbers	Packet	Num	blockNumber	PQT-DOM-010
+rnf	opcode	opcodes	Packet	Num	opcode	PQT-DOM-013
+rnf	error code	error codes	Packet	Num	errorCode	PQT-DOM-014
+rnf	length	lengths	Octets	Num	length	PQT-DOM-009
+rn	full block	full blocks	Transfer	Octets	fullBlocks	PQT-DOM-009
+rn	tag	tags	Packet	Tag	tag	PQT-DOM-037
+name	octet	-	Mode	-	Octet	PQT-DOM-011
+v2	carries	carry	Packet	Octets	carriesBlock	PQT-DOM-009
+v2	carries	carry	Datagram	Packet	carriesPacket	PQT-DOM-013
+v2	decodes to	decode to	Datagram	Packet	decodesTo	PQT-DOM-015
+
+# Negotiation
+noun	option	options	Option	-	-	PQT-DOM-016
+rnf	name	names	Option	Name	optName	PQT-DOM-016
+rnf	value	values	Option	Name	optValue	PQT-DOM-016
+rnf	set of agreed parameters	sets of agreed parameters	Transfer	Agreed	agreed	PQT-DOM-017
+rnf	blksize	blksizes	Transfer	Num	blksize	PQT-DOM-019
+name	pqsid	-	Option	-	Pqsid	PQT-DOM-039
+v2	refuses	refuse	Packet	Option	refuses	PQT-DOM-017
+v2	accepts	accept	Packet	Option	acceptsOption	PQT-DOM-018
+v2	accepts	accept	Agreed	Option	agreedAccepts	PQT-DOM-039
+
+# Progress and endings
+noun	retransmission	retransmissions	Activity	-	Retransmission	PQT-DOM-022
+noun	timer event	timer events	Event	-	TimerEvent	PQT-DOM-024
+noun	dally	dallies	Activity	-	Dally	PQT-DOM-025
+noun	outcome	outcomes	Outcome	-	-	PQT-DOM-026
+adj	abandoned	-	Outcome	-	Abandoned	PQT-DOM-026
+rn	outstanding packet	outstanding packets	Transfer	Packet	outstanding	PQT-DOM-020
+rnf	retransmission timeout	retransmission timeouts	Endpoint	Num	rto	PQT-DOM-023
+rnf	generation	generations	Event	Num	generation	PQT-DOM-024
+v2	resends	resend	Activity	Packet	resends	PQT-DOM-022
+v2	follows	follow	Activity	Packet	follows	PQT-DOM-025
+
+# The PQ layer
+noun	trust anchor	trust anchors	Key	-	TrustAnchor	PQT-DOM-027
+noun	shared secret	shared secrets	Key	-	SharedSecret	PQT-DOM-028
+noun	ciphertext	ciphertexts	Octets	-	Ciphertext	PQT-DOM-028
+noun	exchange	exchanges	Exchange	-	-	PQT-DOM-029
+noun	protocol exchange	protocol exchanges	Exchange	-	-	PQT-DOM-027
+noun	encapsulation	encapsulations	Exchange	-	Encapsulation	PQT-DOM-028
+noun	handshake	handshakes	Exchange	-	Handshake	PQT-DOM-029
+noun	key confirmation	key confirmations	Exchange	-	KeyConfirmation	PQT-DOM-033
+noun	session	sessions	Session	-	-	PQT-DOM-031
+noun	session id	session ids	SessionId	-	-	PQT-DOM-032
+adj	secret	-	Key	-	Secret	PQT-DOM-027
+adj	secret	-	SessionId	-	SecretId	PQT-DOM-032
+adj	authenticated	-	Transfer	-	Authenticated	PQT-DOM-039
+adj	protected	-	File	-	Protected	PQT-DOM-040
+rnf	outcome	outcomes	Exchange	Outcome	exchangeOutcome	PQT-DOM-026
+rnf	transcript hash	transcript hashes	Exchange	Hash	transcriptHash	PQT-DOM-030
+rnf	session id	session ids	Session	SessionId	sid	PQT-DOM-032
+rnf	session key	session keys	Session	Key	sessionKey	PQT-DOM-031
+rnf	transfer nonce	transfer nonces	Transfer	Nonce	nonce	PQT-DOM-034
+rnf	transfer binding	transfer bindings	Transfer	Binding	binding	PQT-DOM-035
+rnf	data key	data keys	Transfer	Key	dataKey	PQT-DOM-036
+rnf	ACK key	ACK keys	Transfer	Key	ackKey	PQT-DOM-036
+v2	changes	change	Exchange	Key	changesKey	PQT-DOM-027
+v2	yields	yield	Exchange	Octets	yieldsOctets	PQT-DOM-028
+v2	yields	yield	Exchange	Key	yieldsKey	PQT-DOM-028
+v2	establishes	establish	Exchange	Session	establishes	PQT-DOM-029
+v2	authenticates	authenticate	Exchange	Endpoint	authenticates	PQT-DOM-029
+
+# Firmware and the device
+noun	image	images	Image	-	-	PQT-DOM-041
+noun	firmware container	firmware containers	Image	-	-	PQT-DOM-041
+noun	container	containers	Image	-	-	PQT-DOM-047
+noun	slot	slots	Slot	-	-	PQT-DOM-047
+noun	boot control record	boot control records	Record	-	-	PQT-DOM-050
+noun	copy	copies	Copy	-	-	PQT-DOM-050
+noun	trial boot	trial boots	Activity	-	TrialBoot	PQT-DOM-053
+noun	commit	commits	Activity	-	Commit	PQT-DOM-054
+noun	recovery	recoveries	Activity	-	Recovery	PQT-DOM-055
+rnf	header	headers	Image	Octets	header	PQT-DOM-041
+rnf	signature	signatures	Image	Octets	signature	PQT-DOM-041
+rnf	device class	device classes	Image	Class	deviceClass	PQT-DOM-042
+rnf	version	versions	Image	Num	version	PQT-DOM-043
+rnf	epoch	epochs	Image	Num	epoch	PQT-DOM-044
+rnf	running image	running images	Endpoint	Image	runningImage	PQT-DOM-043
+rnf	rollback floor	rollback floors	Endpoint	Num	floor	PQT-DOM-045
+rnf	acceptance verdict	acceptance verdicts	Image	Verdict	verdict	PQT-DOM-046
+rnf	active slot	active slots	Endpoint	Slot	activeSlot	PQT-DOM-048
+rnf	sequence number	sequence numbers	Copy	Num	seqno	PQT-DOM-050
+rn	slot	slots	Endpoint	Slot	slots	PQT-DOM-047
+rn	pending slot	pending slots	Endpoint	Slot	pendingSlot	PQT-DOM-049
+rn	copy	copies	Record	Copy	copies	PQT-DOM-050
+name	the update agent	-	Program	-	UpdateAgent	PQT-DOM-051
+name	the boot selector	-	Program	-	BootSelector	PQT-DOM-052
+name	the bootloader	-	Program	-	Bootloader	PQT-DOM-052
+v2	accepts	accept	Endpoint	Image	acceptsImage	PQT-DOM-043
+v2	holds	hold	Slot	Image	holds	PQT-DOM-047
+v2	boots	boot	Endpoint	Slot	boots	PQT-DOM-048
+v2	boots	boot	Activity	Slot	activityBoots	PQT-DOM-053
+v2	writes	write	Program	Slot	writes	PQT-DOM-048
+v2	belongs to	belong to	Program	Part	belongsTo	PQT-DOM-051
+v2	runs	run	Program	Program	runsProgram	PQT-DOM-052
+v2	raises	raise	Activity	Num	raises	PQT-DOM-054
+
+# Composition and judgment
+noun	part	parts	Part	-	-	PQT-DOM-056
+noun	component	components	Component	-	-	PQT-DOM-057
+noun	substrate element	substrate elements	Element	-	Substrate	PQT-DOM-058
+noun	driver	drivers	Element	-	Driver	PQT-DOM-059
+noun	step	steps	Step	-	-	PQT-DOM-061
+noun	event	events	Event	-	-	PQT-DOM-061
+noun	trace	traces	Trace	-	-	PQT-DOM-062
+noun	build parameter	build parameters	Parameter	-	-	PQT-DOM-063
+noun	requirement	requirements	Requirement	-	-	PQT-DOM-064
+noun	profile	profiles	Profile	-	-	PQT-DOM-065
+adj	PQ	-	Part	-	PQPart	PQT-DOM-060
+rnf	verdict	verdicts	Trace	Label	traceVerdict	PQT-DOM-062
+rnf	conformance claim	conformance claims	Profile	Claim	claim	PQT-DOM-065
+rn	feature	features	Requirement	Feature	feature	PQT-DOM-064
+name	F1	-	Part	-	F1	PQT-DOM-056
+name	F5	-	Part	-	F5	PQT-DOM-056
+name	F6	-	Part	-	F6	PQT-DOM-056
+name	the crypto provider	-	Element	-	CryptoProvider	PQT-DOM-060
+name	the device driver	-	Element	-	DeviceDriver	PQT-DOM-059
+name	the server driver	-	Element	-	ServerDriver	PQT-DOM-059
+v2	is realized by	be realized by	Part	Component	~realizes	PQT-DOM-057
+v2	realizes	realize	Component	Part	realizes	PQT-DOM-057
+v2	reports	report	Component	Name	reports	PQT-DOM-057
+v2	calls	call	Part	Element	callsElement	PQT-DOM-060
+v2	calls	call	Step	Part	callsPart	PQT-DOM-061
+v2	takes	take	Step	Event	takes	PQT-DOM-061
+v2	runs	run	Trace	Part	runsPart	PQT-DOM-062
+v2	changes	change	Step	Parameter	changesParam	PQT-DOM-063
+v2	composes	compose	Profile	Part	composes	PQT-DOM-065
+v2	serves	serve	Profile	Mode	serves	PQT-DOM-011
+
+# Variables and numerals
+var	T	-	Transfer	-	-	-
+var	P	-	Packet	-	-	-
+var	I	-	Image	-	-	-
+num	1	-	Num	-	1	-
+num	8	-	Num	-	8	-
+var	B	-	Octets	-	-	-
