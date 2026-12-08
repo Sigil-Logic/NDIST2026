@@ -1,0 +1,186 @@
+% The lock-step core of a TFTP transfer (pq-tftp part F1), as a SAL model.
+%
+% A worked example for skills/sal/SKILL.md.  It checks three requirements of
+% the Digital ICD, pq-tftp/icd/03-requirements.md, and only those:
+%
+%   PQT-REQ-206  the sender never retransmits on a duplicate ACK
+%                (RFC 1123 S4.2.3.1, the Sorcerer's Apprentice fix)
+%   PQT-REQ-210  at most one packet is outstanding (RFC 1350 S2)
+%   PQT-REQ-211  block numbers do not wrap (a project decision; RFC 1350 is
+%                silent)
+%
+% ABSTRACTIONS.  Each one limits what a result here can claim; RESULTS.md
+% repeats them beside the verdicts.
+%   A1  A file is 1 to MAXB blocks, MAXB = 3, where the ICD allows 65535.
+%       Results hold for files of 1 to 3 blocks, and say nothing about the
+%       65535 ceiling itself.
+%   A2  Packets carry a kind and a block number only: no payload, no TIDs,
+%       no options, no PQ layer.  The receiver learns which block is final
+%       from `last`, standing for the short final payload (PQT-REQ-205).
+%   A3  Each direction is a one-place channel that may lose its packet,
+%       deliver it, or deliver it and keep a copy, which is how duplicates
+%       arise.  A newer packet replaces one still in flight.
+%   A4  Timeouts may fire at any time, and retransmission is unbounded:
+%       PQT-REQ-208's bound and backoff are not modeled, so no liveness
+%       property is claimed.
+
+tftp_lockstep: CONTEXT =
+BEGIN
+
+  MAXB: NATURAL = 3;                      % A1
+  Block: TYPE = [0..MAXB];                % 0 is the ACK of a write request
+  SPhase: TYPE = {sending, finished};
+  RPhase: TYPE = {receiving, dallying};
+
+  % The sender.  `apprentice` selects the defect RFC 1123 S4.2.3.1 describes:
+  % resending the current DATA on a duplicate ACK.  The correct sender is
+  % sender[FALSE]; sender[TRUE] exists only so the properties can be shown to
+  % catch the defect they are about.
+  sender[apprentice: BOOLEAN]: MODULE =
+  BEGIN
+    INPUT  last: [1..MAXB]
+    GLOBAL d_full: BOOLEAN, d_blk: Block  % the DATA channel
+    GLOBAL a_full: BOOLEAN, a_blk: Block  % the ACK channel
+    OUTPUT s_phase: SPhase
+    OUTPUT s_blk: [1..MAXB]               % the block outstanding
+    OUTPUT s_acked: Block                 % the highest block acknowledged
+    OUTPUT s_sent_max: Block              % the highest block ever sent
+    OUTPUT ack_sends: [0..2]              % DATA sends of s_blk not caused by the timer
+    INITIALIZATION
+      s_phase = sending; s_blk = 1; s_acked = 0; s_sent_max = 1; ack_sends = 1;
+      d_full = TRUE; d_blk = 1; a_full = FALSE; a_blk = 0
+    TRANSITION
+    [
+      % The ACK of the outstanding block, with more to send: send the next.
+      next_block:
+        s_phase = sending AND a_full AND a_blk = s_blk AND s_blk < last
+        --> s_blk' = s_blk + 1; s_acked' = s_blk; a_full' = FALSE;
+            d_full' = TRUE; d_blk' = s_blk + 1;
+            s_sent_max' = IF s_blk + 1 > s_sent_max THEN s_blk + 1 ELSE s_sent_max ENDIF;
+            ack_sends' = 1
+      []
+      % The ACK of the final block: the transfer is complete.
+      final_ack:
+        s_phase = sending AND a_full AND a_blk = s_blk AND s_blk = last
+        --> s_phase' = finished; s_acked' = s_blk; a_full' = FALSE
+      []
+      % Any other ACK is a duplicate.  PQT-REQ-206: no action at all.
+      duplicate_ack:
+        s_phase = sending AND a_full AND a_blk /= s_blk AND NOT apprentice
+        --> a_full' = FALSE
+      []
+      % The defect, in sender[TRUE] only.
+      duplicate_ack_apprentice:
+        s_phase = sending AND a_full AND a_blk /= s_blk AND apprentice
+        --> a_full' = FALSE; d_full' = TRUE; d_blk' = s_blk;
+            ack_sends' = IF ack_sends < 2 THEN ack_sends + 1 ELSE 2 ENDIF
+      []
+      % The timer resends the outstanding block (A4).
+      timeout:
+        s_phase = sending --> d_full' = TRUE; d_blk' = s_blk
+      []
+      ELSE -->
+    ]
+  END;
+
+  receiver: MODULE =
+  BEGIN
+    INPUT  last: [1..MAXB]
+    GLOBAL d_full: BOOLEAN, d_blk: Block
+    GLOBAL a_full: BOOLEAN, a_blk: Block
+    OUTPUT r_phase: RPhase
+    OUTPUT r_expect: [1..MAXB]            % the next block wanted
+    OUTPUT r_acked: Block                 % the last block acknowledged
+    INITIALIZATION r_phase = receiving; r_expect = 1; r_acked = 0
+    TRANSITION
+    [
+      % The expected block: acknowledge it and advance.  `keep` decides
+      % whether the channel delivers a copy and keeps the original (A3).
+      in_order:
+        d_full AND r_phase = receiving AND d_blk = r_expect
+        --> a_full' = TRUE; a_blk' = d_blk; r_acked' = d_blk;
+            d_full' IN {FALSE, TRUE};
+            r_expect' = IF d_blk < last THEN d_blk + 1 ELSE r_expect ENDIF;
+            r_phase' = IF d_blk = last THEN dallying ELSE receiving ENDIF
+      []
+      % A duplicate of the last block acknowledged.  PQT-REQ-207: re-ACK it,
+      % without advancing.  While dallying this is PQT-REQ-209's purpose.
+      duplicate_data:
+        d_full AND d_blk = r_acked AND r_acked > 0
+        --> a_full' = TRUE; a_blk' = r_acked; d_full' IN {FALSE, TRUE}
+      []
+      % The receiver's timer resends its last ACK.
+      timeout:
+        r_acked > 0 --> a_full' = TRUE; a_blk' = r_acked
+      []
+      ELSE -->
+    ]
+  END;
+
+  % The network may lose whatever is in flight (A3).
+  network: MODULE =
+  BEGIN
+    GLOBAL d_full: BOOLEAN, a_full: BOOLEAN
+    TRANSITION
+    [
+      lose_data: d_full --> d_full' = FALSE
+      []
+      lose_ack: a_full --> a_full' = FALSE
+      []
+      ELSE -->
+    ]
+  END;
+
+  % The file length is chosen once, nondeterministically, and never changes.
+  file: MODULE =
+  BEGIN
+    OUTPUT last: [1..MAXB]
+    TRANSITION [ TRUE --> ]
+  END;
+
+  system:  MODULE = file [] sender[FALSE] [] receiver [] network;
+  mutant:  MODULE = file [] sender[TRUE]  [] receiver [] network;
+
+  % ---- Properties: each must be proved for `system`. ----
+
+  % SL-SAL-P001 satisfies PQT-SC-206.2 (PQT-REQ-206)
+  % RFC 1123 S4.2.3.1: "an implementation MUST NOT resend the current DATA
+  % packet in response to a duplicate ACK".  Each DATA is sent once, apart
+  % from retransmissions caused by the timer.
+  p001_no_apprentice: THEOREM system |- G(ack_sends <= 1);
+
+  % SL-SAL-P002 satisfies PQT-SC-210.1 (PQT-REQ-210)
+  % RFC 1350 S2: each data packet "must be acknowledged by an
+  % acknowledgment packet before the next packet can be sent".
+  p002_one_outstanding: THEOREM system |- G(s_sent_max <= s_acked + 1);
+
+  % SL-SAL-P003 satisfies PQT-SC-211.1 (PQT-REQ-211)
+  % ICD PQT-REQ-211: "A transfer shall use block numbers 1 to 65535 only."
+  % No DATA in flight carries block 0, which is where a wrap would land.
+  p003_no_wrap: THEOREM system |- G(d_full => d_blk >= 1);
+
+  % SL-SAL-L001: what the sender's counters are in each phase.  Not a
+  % requirement: P002 holds but is not k-inductive, and this lemma, proved
+  % first, is what lets `sal-bmc -i -l l001_sender_counters` prove it.
+  l001_sender_counters: LEMMA system |-
+    G(s_sent_max = s_blk AND
+      (s_phase = sending  => s_acked + 1 = s_blk) AND
+      (s_phase = finished => s_acked = s_blk));
+
+  % ---- Witnesses: each must yield a counterexample for `system`. ----
+  % A property is vacuous when the behavior it constrains cannot happen.
+  % Each witness states that a behavior never happens; its counterexample
+  % is the trace showing that it does.
+
+  % SL-SAL-W001: a duplicate ACK reaches the sender (makes P001 non-vacuous).
+  w001_duplicate_ack: THEOREM system |- G(NOT (s_phase = sending AND a_full AND a_blk /= s_blk));
+
+  % SL-SAL-W002: a three-block transfer completes (makes P002 and P003
+  % range over whole transfers).
+  w002_completes: THEOREM system |- G(NOT (s_phase = finished AND last = MAXB));
+
+  % ---- Mutant: P001 must yield a counterexample for `mutant`. ----
+  % SL-SAL-M001: P001 catches the Sorcerer's Apprentice defect.
+  m001_apprentice_caught: THEOREM mutant |- G(ack_sends <= 1);
+
+END
