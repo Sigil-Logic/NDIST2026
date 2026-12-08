@@ -1,0 +1,196 @@
+/*
+ * Tftp.3d: the PQ-TFTP datagram formats of the F2 codec, for EverParse/3d.
+ *
+ * What this captures (each line cites its source):
+ *   - the opcode set, with the PQ opcodes only when pq_enabled
+ *       (PQT-REQ-101; RFC 1350 sec. 5; RFC 2347)
+ *   - RRQ and WRQ as an opcode, a non-empty zero-terminated filename, a
+ *     zero-terminated mode, and zero or more name/value pairs, each name
+ *     non-empty, the whole at most 512 octets, at most max_options pairs
+ *       (PQT-REQ-102; PQT-REQ-109, count only; RFC 2347)
+ *   - DATA as a 16-bit block number and 0 to max_payload octets
+ *       (PQT-REQ-104; RFC 1350 sec. 5; RFC 2348)
+ *   - ACK as exactly a 16-bit block number, and ERROR as a code, a
+ *     zero-terminated message, and nothing after it
+ *       (D-F2-1 and D-F2-3 of 06-design.md)
+ *   - OACK as one or more name/value pairs (RFC 2347; PQT-SC-101.1)
+ *   - KEMINIT, KEMREPLY, ADATA, and AACK at their fixed formats and lengths
+ *       (PQT-REQ-110; D-F2-2)
+ *
+ * What it does not capture:
+ *   - duplicate option names, compared without regard to case
+ *     (PQT-REQ-109, PQT-SC-109.1): a 3d constraint relates a field to the
+ *     fields before it in the same struct, never one array element to
+ *     another, so the check belongs in the caller;
+ *   - which typed failure (pqt_decode_error) a datagram gets: the validator
+ *     accepts or rejects, and names the type and field where it stopped;
+ *   - encoding: 3d generates validators, never serializers.
+ *
+ * Every entrypoint must be called through its Complete wrapper
+ * (everparse.sh --complete_wrappers), with size equal to the datagram's
+ * length: the plain wrapper accepts a valid packet followed by trailing
+ * bytes, which TFTP forbids.
+ */
+
+#define OP_RRQ        1
+#define OP_WRQ        2
+#define OP_DATA       3
+#define OP_ACK        4
+#define OP_ERROR      5
+#define OP_OACK       6
+#define OP_KEMINIT    0x4B49
+#define OP_KEMREPLY   0x4B52
+#define OP_ADATA      0x4144
+#define OP_AACK       0x4141
+
+#define REQUEST_MAX_LEN  512
+#define HS_VERSION       1
+#define SUITE_V1         1
+#define NONCE_LEN        32
+#define KEM_CT_LEN       1088
+#define SID_LEN          8
+#define TAG_LEN          32
+
+/*++
+  One option: a non-empty zero-terminated name and a zero-terminated value.
+  The action on the name's first octet counts the pair, and fails the
+  validation when max_options pairs have already been read.
+--*/
+typedef struct _Option(UINT16 max_options, mutable UINT16 *count)
+{
+  UINT8 name_first { name_first != 0 }
+  {:on-success
+     var n = *count;
+     if (n < max_options) {
+       *count = n + 1;
+       return true;
+     } else {
+       return false;
+     }
+  };
+  UINT8 name_rest[:zeroterm];
+  UINT8 value[:zeroterm];
+} Option;
+
+/*++
+  An RRQ or WRQ after its opcode.  The option list runs to the end of the
+  datagram, but 3d sizes an array of structs only by an expression over
+  parameters and earlier fields, and the lengths of the two strings before
+  it are not fields.  So the list is taken here as raw octets, its offset is
+  handed back in *options_at, and the caller validates those octets with the
+  OptionList entrypoint below, passing their length.
+--*/
+typedef struct _Request(UINT32 size, mutable UINT32 *options_at)
+  where (size <= REQUEST_MAX_LEN)
+{
+  UINT8 filename_first { filename_first != 0 };
+  UINT8 filename_rest[:zeroterm];
+  UINT8 mode[:zeroterm];
+  UINT8 options[:consume-all]
+  {:act var at = field_pos; *options_at = at; };
+} Request;
+
+/*++
+  The option list of a request: exactly n octets of name/value pairs.
+--*/
+entrypoint
+typedef struct _OptionList(UINT32 n, UINT16 max_options, mutable UINT16 *count)
+{
+  Option(max_options, count) options[:byte-size n];
+} OptionList;
+
+typedef struct _Data(UINT32 size, UINT16 max_payload)
+  where (size >= 4 && size - 4 <= max_payload)
+{
+  UINT16BE block;
+  UINT8 payload[:byte-size size - 4];
+} Data;
+
+typedef struct _Ack
+{
+  UINT16BE block;
+} Ack;
+
+typedef struct _Error
+{
+  UINT16BE code;
+  UINT8 message[:zeroterm];
+} Error;
+
+/*++
+  An OACK after its opcode: its options fill the rest of the datagram,
+  size - 2 octets, a length 3d can state, so the whole list is checked here.
+  An OACK naming no option is refused by the where clause.
+--*/
+typedef struct _Oack(UINT32 size, UINT16 max_options, mutable UINT16 *count)
+  where (size > 2)
+{
+  Option(max_options, count) options[:byte-size size - 2];
+} Oack;
+
+typedef struct _KemInit
+{
+  UINT8 version { version == HS_VERSION };
+  UINT8 suite { suite == SUITE_V1 };
+  UINT8 nonce[NONCE_LEN];
+  UINT8 ciphertext[KEM_CT_LEN];
+} KemInit;
+
+typedef struct _KemReply
+{
+  UINT8 version { version == HS_VERSION };
+  UINT8 suite { suite == SUITE_V1 };
+  UINT8 session_id[SID_LEN];
+  UINT8 confirm[TAG_LEN];
+} KemReply;
+
+typedef struct _AData(UINT32 size, UINT16 max_payload)
+  where (size >= 4 + TAG_LEN && size - (4 + TAG_LEN) <= max_payload)
+{
+  UINT16BE block;
+  UINT8 payload[:byte-size size - (4 + TAG_LEN)];
+  UINT8 tag[TAG_LEN];
+} AData;
+
+typedef struct _AAck
+{
+  UINT16BE block;
+  UINT8 tag[TAG_LEN];
+} AAck;
+
+casetype _Body(UINT16 op, UINT32 size, UINT16 max_payload, UINT16 max_options,
+               mutable UINT16 *count, mutable UINT32 *options_at)
+{
+  switch (op) {
+    case OP_RRQ:      Request(size, options_at) rrq;
+    case OP_WRQ:      Request(size, options_at) wrq;
+    case OP_DATA:     Data(size, max_payload) data;
+    case OP_ACK:      Ack ack;
+    case OP_ERROR:    Error error;
+    case OP_OACK:     Oack(size, max_options, count) oack;
+    case OP_KEMINIT:  KemInit keminit;
+    case OP_KEMREPLY: KemReply kemreply;
+    case OP_ADATA:    AData(size, max_payload) adata;
+    case OP_AACK:     AAck aack;
+  }
+} Body;
+
+/*++
+  One datagram.  The caller passes the datagram's length as size, the decode
+  limits of pqt_codec_limits, a counter set to 0, and an offset set to 0.
+  For an RRQ or WRQ the offset comes back non-zero, and the octets from it
+  to the end must then pass OptionList as well.
+--*/
+entrypoint
+typedef struct _Packet(UINT32 size, UINT16 max_payload, UINT16 max_options,
+                       UINT8 pq_enabled, mutable UINT16 *count,
+                       mutable UINT32 *options_at)
+{
+  UINT16BE op {
+       (op >= OP_RRQ && op <= OP_OACK)
+    || (pq_enabled != 0
+        && (op == OP_KEMINIT || op == OP_KEMREPLY
+            || op == OP_ADATA || op == OP_AACK))
+  };
+  Body(op, size, max_payload, max_options, count, options_at) body;
+} Packet;
