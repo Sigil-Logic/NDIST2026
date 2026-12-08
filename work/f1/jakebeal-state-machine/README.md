@@ -99,7 +99,47 @@ Around the machine sit three small helpers:
 
 ## The diagrams
 
-### Figure 1: the whole machine
+### Figure 1: two machines, talking
+
+A transfer always has two endpoints, and **each runs its own copy of the
+machine**.  The two copies share nothing but the packets between them;
+neither can see the other's state.  Here the device reads a two-block file
+from the server, with no options.  In a read, the device is the receiver and
+the server the sender.  Time runs downward.
+
+```mermaid
+sequenceDiagram
+    participant D as Device (initiator, receiver)
+    participant S as Server (responder, sender)
+
+    Note over D: Requesting
+    D->>S: RRQ "firmware.bin", to port 69
+    Note over S: Fetching(1), then Sent(1)
+    S->>D: Data 1 (a full block), from a new port: the server's TID
+    Note over D: Binds the server's TID<br/>Receiving(2)
+    D->>S: ACK 1
+    Note over S: Fetching(2), then Sent(2)
+    S->>D: Data 2 (a short block, so the last)
+    Note over D: Dallying(2)
+    D->>S: ACK 2
+    Note over S: Ended (completed)
+    Note over D: Dally timer expires<br/>Ended (completed)
+```
+
+Three things to notice:
+
+- **Lockstep.**  Every Data waits for the ACK before it, and every ACK
+  answers exactly one Data.
+- **Each side finishes on its own.**  The server is done when ACK 2 arrives.
+  The device cannot know that ACK 2 arrived, so it waits (dallies), ready to
+  resend ACK 2 if Data 2 shows up again.
+- **The server answers from a new port.**  The request goes to port 69, but
+  the server replies from a fresh port, its transfer identifier (TID).  From
+  then on, the device accepts packets only from that TID.
+
+The rest of this page describes one copy of the machine at a time.
+
+### Figure 2: the whole machine
 
 Every state inside **Active** also leaves on the abort set; one arrow stands
 for all of them, so the diagram does not need an arrow per state.
@@ -142,7 +182,7 @@ The top row (OACK sent, Fetching, Sent) is the **sender**; Receiving and
 Dallying are the **receiver**.  Requesting is the initiator's waiting room
 before it knows which TID the server answered from.
 
-### Figure 2: the sender
+### Figure 3: the sender
 
 ```mermaid
 stateDiagram-v2
@@ -162,7 +202,7 @@ stateDiagram-v2
     FETCH --> ENDED : source error(c) / Error c
 ```
 
-### Figure 3: the receiver
+### Figure 4: the receiver
 
 ```mermaid
 stateDiagram-v2
@@ -182,7 +222,7 @@ stateDiagram-v2
     DALLY --> ENDED : sink error(c) / Error c, done(aborted)
 ```
 
-### Figure 4: the TID check, in front of the machine
+### Figure 5: the TID check, in front of the machine
 
 Every datagram passes this check before the machine sees it (PQT-REQ-202).
 
@@ -269,7 +309,7 @@ the network.
 ### Leaving any active state
 
 These apply in every state except Dallying and Ended (the abort set in
-Figure 1, plus the retransmission timer).
+Figure 2, plus the retransmission timer).
 
 | Receiving | Actions | Enters | Why |
 |---|---|---|---|
@@ -379,8 +419,8 @@ other option takes its default.
 - The 78 traces `pqt-tr-f1-*.json` in [`traces/corpus/`](../../../pq-tftp/traces/corpus/)
   are the test of any specification or implementation built from this page;
   [`traces/README.md`](../../../pq-tftp/traces/README.md) explains how to read
-  them.  Read one accept trace (F1-001, a two-block read) alongside Figure 3
-  first.
+  them.  Read one accept trace (F1-001, a two-block read) alongside Figures 1
+  and 4 first.
 - The 12 reject traces are the classic mistakes this design rules out.  Among
   the six for the machine itself: resending on a duplicate ACK (F1-003),
   wrapping the block counter (F1-005), detecting the final block against 512
