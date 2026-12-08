@@ -1,0 +1,15 @@
+[package]
+name = "pqtftp-core"
+version = "0.1.0"
+edition = "2021"
+description = "Verified TFTP codec (F2) and transfer machine (F1) for the NDIST 2026 PQ-TFTP exercise"
+license = "CC-BY-NC-SA-4.0"
+
+[dependencies]
+vstd = "=0.0.0-2026-12-06-0432"
+
+[package.metadata.verus]
+verify = true
+
+[lints]
+workspace = true

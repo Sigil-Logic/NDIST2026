@@ -1,0 +1,15 @@
+[package]
+name = "pqtftp-udp"
+version = "0.1.0"
+edition = "2021"
+description = "Unverified UDP drivers (client and server) and the trace-corpus runner for pqtftp-core"
+license = "CC-BY-NC-SA-4.0"
+
+[dependencies]
+pqtftp-core = { path = "../core" }
+
+[dev-dependencies]
+serde_json = "1"
+
+[lints]
+workspace = true
