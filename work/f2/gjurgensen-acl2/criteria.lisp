@@ -7,7 +7,6 @@
 
 (local (include-book "kestrel/arithmetic-light/natp" :dir :system))
 (local (include-book "kestrel/lists-light/len" :dir :system))
-(local (include-book "kestrel/lists-light/no-duplicatesp-equal" :dir :system))
 (local (include-book "kestrel/utilities/arith-fix-and-equiv" :dir :system))
 
 (local (include-book "std/basic/controlled-configuration" :dir :system))
@@ -97,16 +96,7 @@
               (not (decode-opcode (parse-be16 d)
                                   (codec-limits->pq-enabled limits)))))
   :rule-classes nil
-  :enable (decode
-           decode-opcode
-           decode-request
-           decode-oack
-           decode-err-packet
-           decode-data
-           decode-ack
-           decode-handshake
-           decode-adata
-           decode-aack))
+  :enable decoder-definitions)
 
 (defrule packet-kind-of-decode
   (b* ((result (decode d limits)))
@@ -114,16 +104,7 @@
              (equal (packet-kind (decode-result-packet->get result))
                     (decode-opcode (parse-be16 d)
                                    (codec-limits->pq-enabled limits)))))
-  :enable (decode
-           decode-opcode
-           decode-request
-           decode-oack
-           decode-err-packet
-           decode-data
-           decode-ack
-           decode-handshake
-           decode-adata
-           decode-aack))
+  :enable decoder-definitions)
 
 ;; PQT-SC-101.1: an OACK decodes as an OACK, never as an unknown opcode.
 
@@ -213,27 +194,6 @@
 
 ;; PQT-SC-109.2: a request with more option pairs than the limit is refused.
 
-(defrule decode-options-of-serialize-options-too-many
-  (implies (and (option-list-wfp opts)
-                (no-duplicatesp-equal (option-folded-names opts))
-                (byte-list-listp seen)
-                (not (intersectp-equal (option-folded-names opts) seen))
-                (natp count)
-                (<= count (nfix max-options))
-                (< (nfix max-options) (+ count (len opts))))
-           (equal (decode-options (serialize-options opts)
-                                  count
-                                  seen
-                                  max-options)
-                  (mv (decode-error-too-many-options) nil)))
-  :induct (decode-options-of-serialize-options-induct opts count seen)
-  :enable (decode-options
-           serialize-options
-           serialize-option
-           option-list-wfp
-           option-wfp
-           option-folded-names))
-
 (defrule decode-of-serialize-packet-with-too-many-options
   (implies (and (packet-wfp p)
                 (packet-case
@@ -244,10 +204,7 @@
                  :otherwise nil))
            (equal (decode (serialize-packet p) limits)
                   (decode-result-failure (decode-error-too-many-options))))
-  :enable (decode
-           decode-opcode
-           decode-request
-           decode-oack
+  :enable (decoder-definitions
            serialize-packet
            packet-wfp
            request-fields-wfp
@@ -275,16 +232,7 @@
              (equal (len (packet-adata->payload
                           (decode-result-packet->get result)))
                     (- (len d) (+ 4 *tag-len*)))))
-  :enable (decode
-           decode-opcode
-           decode-request
-           decode-oack
-           decode-err-packet
-           decode-data
-           decode-ack
-           decode-handshake
-           decode-adata
-           decode-aack))
+  :enable decoder-definitions)
 
 (defrule decode-adata-payload-too-long
   (implies (and (codec-limits->pq-enabled limits)

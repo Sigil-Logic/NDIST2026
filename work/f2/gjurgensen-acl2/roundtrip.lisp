@@ -144,12 +144,14 @@
                 (byte-list-listp seen)
                 (not (intersectp-equal (option-folded-names opts) seen))
                 (natp count)
-                (<= (+ count (len opts)) (nfix max-options)))
+                (<= count (nfix max-options)))
            (equal (decode-options (serialize-options opts)
                                   count
                                   seen
                                   max-options)
-                  (mv nil (option-list-fix opts))))
+                  (if (<= (+ count (len opts)) (nfix max-options))
+                      (mv nil (option-list-fix opts))
+                    (mv (decode-error-too-many-options) nil))))
   :induct (decode-options-of-serialize-options-induct opts count seen)
   :enable (decode-options
            serialize-options
@@ -165,16 +167,7 @@
                 (packet-within-limitsp p limits))
            (equal (decode (serialize-packet p) limits)
                   (decode-result-packet p)))
-  :enable (decode
-           decode-opcode
-           decode-request
-           decode-oack
-           decode-err-packet
-           decode-data
-           decode-ack
-           decode-handshake
-           decode-adata
-           decode-aack
+  :enable (decoder-definitions
            serialize-packet
            packet-wfp
            packet-within-limitsp
@@ -237,16 +230,7 @@
    :use (datagram-as-opcode-and-rest
          (:instance nthcdr-as-cons-nth (x d) (n 2))
          (:instance nthcdr-as-cons-nth (x d) (n 3)))
-   :enable (decode
-            decode-opcode
-            decode-request
-            decode-oack
-            decode-err-packet
-            decode-data
-            decode-ack
-            decode-handshake
-            decode-adata
-            decode-aack
+   :enable (decoder-definitions
             serialize-packet)
    :disable ((:e serialize-be16))))
 
@@ -313,16 +297,7 @@
     (implies (decode-result-case result :packet)
              (packet-wfp (decode-result-packet->get result))))
   :use serialize-packet-of-decode
-  :enable (decode
-           decode-opcode
-           decode-request
-           decode-oack
-           decode-err-packet
-           decode-data
-           decode-ack
-           decode-handshake
-           decode-adata
-           decode-aack
+  :enable (decoder-definitions
            packet-wfp
            request-fields-wfp
            options-wfp)
@@ -335,16 +310,7 @@
     (implies (decode-result-case result :packet)
              (packet-within-limitsp (decode-result-packet->get result)
                                     limits)))
-  :enable (decode
-           decode-opcode
-           decode-request
-           decode-oack
-           decode-err-packet
-           decode-data
-           decode-ack
-           decode-handshake
-           decode-adata
-           decode-aack
+  :enable (decoder-definitions
            packet-within-limitsp))
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;

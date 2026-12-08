@@ -326,3 +326,20 @@
       (:adata (decode-adata datagram limits))
       (:aack (decode-aack datagram))
       (otherwise (decode-result-failure (decode-error-unknown-opcode))))))
+
+;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+
+;; The definitions that a proof about decoding an arbitrary datagram opens:
+;; the dispatch on the opcode and the decoder of each kind of packet.
+
+(deftheory decoder-definitions
+  '(decode
+    decode-opcode
+    decode-request
+    decode-oack
+    decode-err-packet
+    decode-data
+    decode-ack
+    decode-handshake
+    decode-adata
+    decode-aack))
