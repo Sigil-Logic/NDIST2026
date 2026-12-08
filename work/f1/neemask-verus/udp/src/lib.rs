@@ -7,6 +7,8 @@
 //! system picks a new ephemeral port: PQT-REQ-201's driver half).  It
 //! performs the core's actions in order and feeds it every event.
 
+pub mod crypto;
+
 use pqtftp_core::codec::{self, Limits, Packet};
 use pqtftp_core::machine::{Action, Endpoint, Event, Machine, Outcome, TidClass};
 use pqtftp_core::negotiate::*;

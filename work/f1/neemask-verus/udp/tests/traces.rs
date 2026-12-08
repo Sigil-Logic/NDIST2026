@@ -8,11 +8,175 @@
 //! JSON to the verified API.
 
 use pqtftp_core::codec::{self, DecErr, Limits, Opt, Packet, Pkt};
+use pqtftp_core::integrity::{Integ, Verdict};
 use pqtftp_core::machine::{Action, Endpoint, Event, Machine, Outcome, Status, TidClass};
 use pqtftp_core::negotiate::*;
+use pqtftp_core::pq::{KeySource, PqEndpoint};
+use pqtftp_udp::crypto::{sha256, HmacSha256};
+use pqtftp_core::integrity::MacProvider;
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::cell::RefCell;
+use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
+
+// ---------------------------------------------------------------------------
+// Symbolic values, made concrete
+//
+// The corpus writes keys, nonces, and tags as symbols (traces/README.md,
+// "Symbolic values").  This runner instantiates them: a `fresh` symbol is
+// 32 deterministic pseudo-random octets per name (expanded to its length),
+// and a `term` is evaluated with the real provider, MAC as HMAC-SHA-256 and
+// H as SHA-256.  Two terms then have equal octets exactly when they are
+// equal terms, short of a collision in SHA-256 or HMAC.
+// ---------------------------------------------------------------------------
+
+thread_local! {
+    static SYMS: RefCell<HashMap<String, Vec<u8>>> = RefCell::new(HashMap::new());
+}
+
+fn sym(name: &str) -> Vec<u8> {
+    SYMS.with(|s| s.borrow().get(name).cloned()).unwrap_or_else(|| panic!("undefined symbol {name}"))
+}
+
+fn fresh(name: &str, len: usize) -> Vec<u8> {
+    let mut out = vec![];
+    let mut i = 0u32;
+    while out.len() < len {
+        out.extend_from_slice(&sha256(&[b"pqtftp-trace-fresh", name.as_bytes(), &i.to_be_bytes()]));
+        i += 1;
+    }
+    out.truncate(len);
+    out
+}
+
+#[derive(Debug, Clone)]
+enum Term {
+    Name(String),
+    Text(String),
+    Num(u64),
+    Call(String, Vec<Term>),
+}
+
+fn parse_term(s: &str) -> Term {
+    fn skip(s: &[u8], i: &mut usize) {
+        while *i < s.len() && s[*i] == b' ' {
+            *i += 1;
+        }
+    }
+    fn go(s: &[u8], i: &mut usize) -> Term {
+        skip(s, i);
+        if s[*i] == b'"' {
+            let start = *i + 1;
+            *i = start;
+            while s[*i] != b'"' {
+                *i += 1;
+            }
+            let t = String::from_utf8(s[start..*i].to_vec()).unwrap();
+            *i += 1;
+            return Term::Text(t);
+        }
+        let start = *i;
+        while *i < s.len() && (s[*i].is_ascii_alphanumeric() || s[*i] == b'_') {
+            *i += 1;
+        }
+        let word = String::from_utf8(s[start..*i].to_vec()).unwrap();
+        skip(s, i);
+        if *i < s.len() && s[*i] == b'(' {
+            *i += 1;
+            let mut args = vec![];
+            loop {
+                skip(s, i);
+                if s[*i] == b')' {
+                    *i += 1;
+                    break;
+                }
+                args.push(go(s, i));
+                skip(s, i);
+                if s[*i] == b',' {
+                    *i += 1;
+                }
+            }
+            Term::Call(word, args)
+        } else if word.chars().all(|c| c.is_ascii_digit()) {
+            Term::Num(word.parse().unwrap())
+        } else {
+            Term::Name(word)
+        }
+    }
+    let mut i = 0;
+    go(s.as_bytes(), &mut i)
+}
+
+fn eval(t: &Term) -> Vec<u8> {
+    let cat = |args: &[Term]| -> Vec<u8> { args.iter().flat_map(eval).collect() };
+    match t {
+        Term::Name(n) => sym(n),
+        Term::Text(x) => x.as_bytes().to_vec(),
+        Term::Num(_) => panic!("a bare number is not an octet string"),
+        Term::Call(f, a) => {
+            let num = |k: usize| match &a[k] {
+                Term::Num(n) => *n,
+                other => panic!("expected a number, got {other:?}"),
+            };
+            match f.as_str() {
+                "CAT" => cat(a),
+                "be16" => (num(0) as u16).to_be_bytes().to_vec(),
+                "be32" => (num(0) as u32).to_be_bytes().to_vec(),
+                "u8" => vec![num(0) as u8],
+                "LP" => {
+                    let x = eval(&a[0]);
+                    let mut v = (x.len() as u16).to_be_bytes().to_vec();
+                    v.extend(x);
+                    v
+                }
+                "TRUNC" => {
+                    let mut x = eval(&a[1]);
+                    x.truncate(num(0) as usize);
+                    x
+                }
+                "HEX" => eval(&a[0]).iter().map(|b| format!("{b:02x}")).collect::<String>().into_bytes(),
+                "H" => sha256(&[&cat(a)]).to_vec(),
+                "MAC" => {
+                    let k: [u8; 32] = eval(&a[0]).try_into().expect("a 32-octet key");
+                    HmacSha256.mac(&k, &cat(&a[1..])).to_vec()
+                }
+                x => panic!("term {x} is not supported by this runner"),
+            }
+        }
+    }
+}
+
+fn load_symbols(t: &Value) {
+    SYMS.with(|s| s.borrow_mut().clear());
+    let Some(defs) = t.get("symbols").and_then(|v| v.as_object()) else { return };
+    // Definitions may refer to each other in any order: resolve fresh ones
+    // first, then terms until none is left.
+    let mut pending: Vec<(String, Value)> = defs.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+    for (k, v) in &pending {
+        if let Some(desc) = v.get("fresh") {
+            let _ = desc;
+            let len = v["len"].as_u64().unwrap() as usize;
+            let val = fresh(k, len);
+            SYMS.with(|s| s.borrow_mut().insert(k.clone(), val));
+        }
+    }
+    pending.retain(|(_, v)| v.get("term").is_some());
+    while !pending.is_empty() {
+        let before = pending.len();
+        pending.retain(|(k, v)| {
+            let term = parse_term(v["term"].as_str().unwrap());
+            let ready = std::panic::catch_unwind(|| eval(&term));
+            match ready {
+                Ok(val) => {
+                    SYMS.with(|s| s.borrow_mut().insert(k.clone(), val));
+                    false
+                }
+                Err(_) => true,
+            }
+        });
+        assert!(pending.len() < before, "unresolvable symbols: {:?}", pending.iter().map(|p| &p.0).collect::<Vec<_>>());
+    }
+}
 
 fn corpus_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../../pq-tftp/traces/corpus")
@@ -36,6 +200,7 @@ fn bytes_in(v: &Value) -> Vec<u8> {
     match v {
         Value::String(s) if s.starts_with("hex:") => hex_decode(&s[4..]),
         Value::String(s) => s.as_bytes().to_vec(),
+        Value::Object(o) if o.contains_key("sym") => sym(o["sym"].as_str().unwrap()),
         Value::Object(o) if o.contains_key("len") => {
             let n = o["len"].as_u64().unwrap() as usize;
             (0..n).map(|i| (i % 251) as u8 + 1).collect()
@@ -379,10 +544,41 @@ struct EndpointRun {
     cfg: Config,
     build: Build,
     m: Option<Machine>,
+    /// For `pq_endpoint`: F1 composed with F4, and F4's keys and limit.
+    pq: Option<PqRun>,
+}
+
+struct PqRun {
+    keys: SetupKeys,
+    auth_failure_max: u8,
+    e: Option<PqEndpoint>,
+}
+
+#[derive(Clone, Copy)]
+struct SetupKeys {
+    data: [u8; 32],
+    ack: [u8; 32],
+}
+
+impl KeySource for SetupKeys {
+    fn transfer_keys(&self, _agreed: &Agreed) -> ([u8; 32], [u8; 32]) {
+        (self.data, self.ack)
+    }
+}
+
+fn setup_keys(setup: &Value) -> SetupKeys {
+    let k = &setup["keys"];
+    SetupKeys {
+        data: bytes_in(&k["data_key"]).try_into().unwrap(),
+        ack: bytes_in(&k["ack_key"]).try_into().unwrap(),
+    }
 }
 
 impl EndpointRun {
     fn step(&mut self, step: &Value) -> StepResult {
+        if self.pq.is_some() {
+            return self.pq_step(step);
+        }
         let input = &step["in"];
         let now = int(&input["now_ms"]) as u32;
         let ev_name = input["event"].as_str().unwrap();
@@ -449,6 +645,124 @@ impl EndpointRun {
             }
         };
         compare(step, &result, &self.names)
+    }
+}
+
+impl EndpointRun {
+    /// `pq_endpoint`: as `endpoint`, with F4 between F1 and the network.
+    fn pq_step(&mut self, step: &Value) -> StepResult {
+        let input = &step["in"];
+        let now = int(&input["now_ms"]) as u32;
+        let ev_name = input["event"].as_str().unwrap();
+        let pq = self.pq.as_mut().unwrap();
+        let (keys, afm) = (pq.keys, pq.auth_failure_max);
+        let result: Result<Vec<Action>, Status> = match ev_name {
+            "START" => {
+                let server = endpoint(input["server"].as_str().unwrap(), &self.names);
+                match PqEndpoint::start_initiator(self.cfg, &self.build, server, packet_in(&input["request"]), now, afm) {
+                    Ok((e, a)) => {
+                        pq.e = Some(e);
+                        Ok(a)
+                    }
+                    Err(e) => Err(e),
+                }
+            }
+            "REQUEST" => {
+                let source = endpoint(input["source"].as_str().unwrap(), &self.names);
+                let req = packet_in(&input["packet"]);
+                match request_decide(&req, &self.build, &facts_in(&input["facts"])) {
+                    Err(()) => Err(Status::InvalidArgument),
+                    Ok(Decision::Refuse { code }) => Ok(vec![Action::Send {
+                        dest: source,
+                        packet: Packet::Error { code, msg: vec![] },
+                    }]),
+                    Ok(Decision::Proceed { send_oack, agreed }) => {
+                        match PqEndpoint::start_responder(&HmacSha256, &keys, self.cfg, source, agreed, send_oack, now, afm) {
+                            Ok((e, a)) => {
+                                pq.e = Some(e);
+                                Ok(a)
+                            }
+                            Err(e) => Err(e),
+                        }
+                    }
+                }
+            }
+            _ => {
+                let e = pq.e.as_mut().ok_or("no endpoint")?;
+                let ev = match ev_name {
+                    "PACKET" | "MALFORMED" => {
+                        let source = endpoint(input["source"].as_str().unwrap(), &self.names);
+                        match e.m.tid_check(&source) {
+                            Err(err) => return status_ok(step, status_name(err)).and_then(|_| empty_ok(step)),
+                            Ok(TidClass::Foreign(a)) => return compare(step, &Ok(vec![a]), &self.names),
+                            Ok(_) => {}
+                        }
+                        if ev_name == "PACKET" {
+                            Event::Packet { source, packet: packet_in(&input["packet"]) }
+                        } else {
+                            Event::Malformed { source, error: DecErr::Empty }
+                        }
+                    }
+                    "TIMER" => Event::Timer { generation: int(&input["generation"]) as u32 },
+                    "DATA_READY" => Event::DataReady {
+                        block: int(&input["block"]) as u16,
+                        data: bytes_in(&input["data"]),
+                    },
+                    "SOURCE_ERROR" => Event::SourceError { code: int(&input["error_code"]) as u16 },
+                    "SINK_ERROR" => Event::SinkError { code: int(&input["error_code"]) as u16 },
+                    "CANCEL" => Event::Cancel { code: int(&input["error_code"]) as u16 },
+                    x => panic!("unknown event {x}"),
+                };
+                e.step(&HmacSha256, &keys, ev, now)
+            }
+        };
+        compare(step, &result, &self.names)
+    }
+}
+
+/// `integrity`: F4 on its own.
+fn integrity_step(step: &Value, g: &mut Option<Integ>) -> StepResult {
+    let input = &step["in"];
+    let out = &step["out"];
+    let gi = g.as_mut().unwrap();
+    match input["op"].as_str().unwrap() {
+        "wrap" => match gi.wrap(&HmacSha256, &packet_in(&input["packet"])) {
+            Err(_) => status_ok(step, "E_STATE").and_then(|_| empty_ok(step)),
+            Ok(w) => {
+                status_ok(step, "OK")?;
+                if out.get("packet").map_or(true, |p| packet_match(p, &w)) {
+                    Ok(())
+                } else {
+                    Err(format!("wrapped as {w:?}"))
+                }
+            }
+        },
+        op @ ("unwrap" | "malformed") => {
+            let r = if op == "unwrap" { gi.unwrap(&HmacSha256, &packet_in(&input["packet"])) } else { gi.note_malformed() };
+            match r {
+                Err(_) => status_ok(step, "E_STATE").and_then(|_| empty_ok(step)),
+                Ok(v) => {
+                    status_ok(step, "OK")?;
+                    let (name, plain) = match &v {
+                        Verdict::Pass(p) => ("PASS", Some(p)),
+                        Verdict::Drop => ("DROP", None),
+                        Verdict::Abort => ("ABORT", None),
+                    };
+                    let want = out["verdict"].as_str().unwrap();
+                    let packet_ok = match (out.get("packet"), plain) {
+                        (Some(pv), Some(p)) => packet_match(pv, p),
+                        (Some(_), None) => false,
+                        _ => true,
+                    };
+                    if want == name && packet_ok {
+                        Ok(())
+                    } else {
+                        Err(format!("verdict {name}"))
+                    }
+                }
+            }
+        }
+        x => panic!("unknown integrity op {x}"),
     }
 }
 
@@ -596,6 +910,7 @@ fn oack_check_step(step: &Value, cfg: &Config) -> StepResult {
 /// some step does not).
 fn run_trace(t: &Value) -> (bool, String) {
     let subject = t["subject"].as_str().unwrap();
+    load_symbols(t);
     let mut names = BTreeMap::new();
     if let Some(eps) = t.get("endpoints").and_then(|e| e.as_object()) {
         for (k, v) in eps {
@@ -620,11 +935,21 @@ fn run_trace(t: &Value) -> (bool, String) {
         }),
         build: build_in(setup.get("build")),
         m: None,
+        pq: (subject == "pq_endpoint").then(|| PqRun {
+            keys: setup_keys(&setup),
+            auth_failure_max: get_u64(&setup, "auth_failure_max") as u8,
+            e: None,
+        }),
     };
+    let mut integ = (subject == "integrity").then(|| {
+        let k = setup_keys(&setup);
+        Integ::new(k.data, k.ack, get_u64(&setup, "auth_failure_max") as u8).ok().expect("a valid limit")
+    });
     let mut first_mismatch = None;
     for (i, step) in t["steps"].as_array().unwrap().iter().enumerate() {
         let r = match subject {
-            "endpoint" => run.step(step),
+            "endpoint" | "pq_endpoint" => run.step(step),
+            "integrity" => integrity_step(step, &mut integ),
             "decode" => decode_step(step),
             "encode" => encode_step(step),
             "request_decide" => request_decide_step(step, &run.build),
@@ -646,13 +971,13 @@ fn run_trace(t: &Value) -> (bool, String) {
 }
 
 #[test]
-fn corpus_f1_f2() {
+fn corpus_f1_f2_f4() {
     let mut files: Vec<_> = std::fs::read_dir(corpus_dir())
         .expect("trace corpus")
         .map(|e| e.unwrap().path())
         .filter(|p| {
             let n = p.file_name().unwrap().to_string_lossy().to_string();
-            n.starts_with("pqt-tr-f1-") || n.starts_with("pqt-tr-f2-")
+            n.starts_with("pqt-tr-f1-") || n.starts_with("pqt-tr-f2-") || n.starts_with("pqt-tr-f4-")
         })
         .collect();
     files.sort();

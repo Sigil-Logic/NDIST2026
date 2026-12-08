@@ -1,10 +1,10 @@
-# F1 and F2 in Verus: a verified TFTP core, with a client and a server
+# F1, F2 and F4 in Verus: a verified TFTP core, with a client and a server
 
 **Status**: Draft for review
 **Date**: 2026-12-08
-**Parts**: F1 (transfer state machine, negotiation, TID check) and F2 (codec)
+**Parts**: F1 (transfer state machine, negotiation, TID check), F2 (codec), and F4 (per-block integrity, and its composition with F1)
 **Tool**: Verus 0.2026.12.06.d8ac11a (Rust 1.100.1, Z3 bundled)
-**Source**: [`pq-tftp/icd/`](../../../pq-tftp/icd/) layers 3, 6 and 7, and RFC 1350, 1123, 2347, 2348 and 2349
+**Source**: [`pq-tftp/icd/`](../../../pq-tftp/icd/) layers 3, 6 and 7, and RFC 1350, 1123, 2347, 2348 and 2349; for F4, the Tamarin model in [`work/f3/neemask-tamarin/`](../../f3/neemask-tamarin/)
 
 ---
 
@@ -12,17 +12,17 @@ A Rust implementation of TFTP's codec and transfer machine, written in Verus and
 
 | Crate | What it is | Verified |
 |---|---|---|
-| [`core/`](core/) | F2's codec (`codec.rs`), F1's negotiation (`negotiate.rs`) and F1's transfer machine and TID check (`machine.rs`).  Pure: no clock, no socket, no file | yes: 216 obligations, 0 errors |
-| [`udp/`](udp/) | The driver loop of 07-c-api.md §8, the `pqtftp` client and `pqtftpd` server, and the trace-corpus runner | no |
+| [`core/`](core/) | F2's codec (`codec.rs`), F1's negotiation (`negotiate.rs`), F1's transfer machine and TID check (`machine.rs`), F4's integrity layer (`integrity.rs`), and F1 composed with F4 (`pq.rs`).  Pure: no clock, no socket, no file | yes: 236 obligations, 0 errors |
+| [`udp/`](udp/) | The driver loop of 07-c-api.md §8, the `pqtftp` client and `pqtftpd` server, the HMAC-SHA-256 provider (`crypto.rs`), and the trace-corpus runner | no |
 
 ## Running it
 
 ```bash
 # verify (Verus on PATH; see "Installing Verus" below)
-cargo verus verify -p pqtftp-core      # verification results:: 216 verified, 0 errors
+cargo verus verify -p pqtftp-core      # verification results:: 236 verified, 0 errors
 
 # test: the F1/F2 trace corpus, and client against server over loopback UDP
-cargo test -p pqtftp-udp               # 91 traces, 0 failed; 5 loopback tests
+cargo test -p pqtftp-udp               # 111 traces (F1, F2, F4), 0 failed; 5 loopback tests
 
 # use
 cargo build --release
@@ -58,8 +58,16 @@ Every function in `core/` is verified, so none of it can panic, overflow, divide
 | PQT-SC-211.1 | block numbers never wrap.  The machine counts blocks in `u16`, and Verus forbids overflow, so `n + 1` had to be proved in range: the invariant that a sender which may need block n + 1 has `n < 65535` follows from D-F1-8's block ceiling | `inv`, `Machine::on_data_ready`, `Machine::receive` |
 | PQT-SC-202.1 | the TID check's reply to a foreign datagram is ERROR 5 addressed to that datagram's own source, and the check cannot modify the machine (`&self`) | `Machine::tid_check` |
 | PQT-SC-104.1 | every block number is 16 bits, in the specification as in the code | the types |
+| PQT-REQ-401, 402 | F4's wrap turns DATA into ADATA tagged `spec_mac(Kdata, be16(block) ‖ payload)` and ACK into AACK tagged `spec_mac(Kack, be16(block))`, and lets no plain DATA or ACK out | `Integ::wrap` |
+| PQT-REQ-403 | what F4 passes to F1 as DATA (ACK) arrived as ADATA (AACK) carrying exactly that tag under exactly that key; a wrong tag, the other key's tag, or a plain DATA or ACK never passes | `Integ::unwrap` |
+| PQT-REQ-309 | a plain DATA or ACK in an authenticated transfer never passes | `Integ::unwrap` |
+| PQT-REQ-404 | every failure counts one; ABORT is exactly the failure that reaches `auth_failure_max`; afterwards every call is refused | `Integ::unwrap`, `note_malformed` |
+| PQT-REQ-406 | tags are compared by a loop that examines every octet and accumulates differences with OR, with no branch on their contents, proved equal to equality.  That this takes constant time is a property of the compiled code, which no Verus proof states | `integrity::ct_eq` |
+| PQT-REQ-311 | F4's keys are overwritten with zeros at the transfer's DONE, whatever the outcome, and the layer then refuses every call; DONE being the last action (proved for F1) means nothing is sent unwrapped after it | `Integ::wipe`, `PqEndpoint::finish` |
+| PQT-SC-403.1 | in the composition, a packet F4 fails, short of the limit, produces no action and leaves F1's state, timer included, exactly as it was | `PqEndpoint::step` |
+| PQT-REQ-401, 402 (composed) | once F4 is keyed, no plain DATA or ACK leaves the composition, short of an ABORT, whose ERROR 2 goes out unwrapped as D-F4-3 says | `PqEndpoint::step` |
 
-The trusted base is Verus, Z3, Rust's compiler, and vstd's specifications of `Vec` and slices.  The source contains no `assume`, `admit`, `external_body`, `external`, or `unsafe`:
+The trusted base is Verus, Z3, Rust's compiler, and vstd's specifications of `Vec` and slices, and, for F4, one stated assumption: that an implementation of the `MacProvider` trait computes `spec_mac`, the uninterpreted ideal MAC of ASSUMPTIONS.md A-01.  `udp/src/crypto.rs` implements it with HMAC-SHA-256 from RustCrypto.  Nothing else is assumed about the MAC, and the proofs hold for any function in its place.  The source contains no `assume`, `admit`, `external_body`, `external`, or `unsafe`:
 
 ```bash
 grep -rnE 'assume\(|admit\(|external_body|verifier::external\b|unsafe' --include='*.rs' core/ udp/
@@ -73,12 +81,14 @@ So that nobody reads more into "verified" than is there:
 
 - **The machine is not proved equal to D-F1-1's tables.**  The codec has a full functional specification.  The machine has the properties in the table above, which are the requirements the corpus's reject traces are about, but no `spec_step` it refines.  Its exact action lists, the RTO estimator's values, and the OACK check's individual rejections are tested by the corpus, not proved.
 - **`request_decide`, `in_domain`, `build_conditions`, and most of `oack_check` are verified only for safety** (no panic or overflow) and for the few postconditions they state.  Their order of checks, D-F1-4, is tested by the `request_decide` traces.
+- **F4's security is not proved here, only its conformance.**  Verus proves that F4 does what D-F4-1 and D-F4-2 say, over an ideal MAC.  That doing so makes the protocol secure is the Tamarin model's claim ([`work/f3/neemask-tamarin/`](../../f3/neemask-tamarin/)), and the two are linked by reading, not by a proof: `spec_mac`, `data_msg`, and `ack_msg` here are the model's `mac(Kdata, <n, p>)` and `mac(Kack, n)`.
+- **No F3 yet.**  The composition takes its transfer keys from a `KeySource`; the traces supply them from their setup, and F3's handshake and D-F3-3's key derivation are still to come.
 - **The driver (`udp/`) is not verified.**  It is ordinary Rust: sockets, the clock, the timer, files, the served root.
 - **No liveness.**  Nothing proves that a transfer finishes; RFC 1350 §6 says it cannot be, and PQT-SC-212.3 forbids claiming it.
 
 ## What is tested
 
-- **The trace corpus**: all 91 F1 and F2 traces (78 F1, 13 F2) pass: every `accept` trace step for step, and every `reject` trace at the step its mistake shows, for the right reason.  A mutated RTO estimator fails F1-016, F1-032, and F1-033, and a receiver that re-acknowledges DATA 0 fails F1-006, so the runner is not vacuous.
+- **The trace corpus**: all 111 F1, F2 and F4 traces (78 F1, 13 F2, 20 F4) pass: every `accept` trace step for step, and every `reject` trace at the step its mistake shows, for the right reason.  A mutated RTO estimator fails F1-016, F1-032, and F1-033, and a receiver that re-acknowledges DATA 0 fails F1-006, so the runner is not vacuous.  For F4, ACKs tagged under the data key fail F4-001 to 003 and F4-101, and a composition that hands F1 the wrapped packet stalls F4-101 to 103 and F4-106, as reject trace F4-105 predicts.  The F4 traces write keys and tags as symbols; the runner instantiates each fresh symbol as deterministic pseudo-random octets and evaluates each term with the real provider (MAC as HMAC-SHA-256, H as SHA-256), so two terms have equal octets exactly when they are equal terms, short of a hash collision.
 - **Loopback** (`udp/tests/loopback.rs`): reads of empty, short, block-multiple, and 300 kB files at blksize 8, 512, and 1428; writes; ERROR 1, 2, 4, and 6 refusals; netascii and mail refused; malformed requests; ERROR 5 to a foreign TID with the transfer continuing; a duplicate ACK left unanswered.
 - **Interoperation**: `pqtftpd` serves curl 8.7.1 (with `--tftp-blksize`, and tsize) and macOS's BSD `tftp`, reading and writing.
 
@@ -89,7 +99,7 @@ The ICD's, recorded in its profiles; this implementation follows them:
 - **octet mode only.**  netascii and mail are refused with ERROR 4 (PQT-REQ-103).  RFC 1123 §4.2.4 makes netascii a MUST, so this is a deliberate restriction, not RFC compliance.
 - **Build constants** (PQT-REQ-235): blksize ceiling 1428 (PQT-PAR-01), timeout 1 to 60 s, transfer ceiling 64 MiB (PQT-PAR-03), 16 options, 5 retransmissions per packet; RTO 1 s initially, 200 ms to 60 s, and a 3 s dally.  They are in `udp/src/lib.rs`, not configuration.
 - **Block numbers do not wrap** (PQT-REQ-211): the largest file is 65535 × blksize − 1 octets.
-- **No PQ layer.**  The codec decodes and encodes the PQ packets (F2's half of PQT-REQ-110), but there is no F3 or F4, so the client and server run with the PQ feature off.
+- **No handshake yet.**  The codec handles the PQ packets (F2's half of PQT-REQ-110) and F4 is done and composed with F1, but without F3 there are no transfer keys, so the client and server still run with the PQ feature off.
 
 The driver's:
 

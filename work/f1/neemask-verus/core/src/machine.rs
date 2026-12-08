@@ -291,7 +291,7 @@ impl Machine {
         &&& (self.state matches State::Sent(n) ==> n >= 1 && (!self.last_final ==> n < 65535))
     }
 
-    fn is_ended(&self) -> (b: bool)
+    pub fn is_ended(&self) -> (b: bool)
         ensures
             b == (self.state is Ended),
     {
@@ -544,6 +544,9 @@ pub fn error_text(code: u16) -> Vec<u8> {
 pub open spec fn post_core(old: Machine, new: Machine, r: Result<Vec<Action>, Status>) -> bool {
     &&& new.inv()
     &&& (old.state is Ended ==> r matches Err(Status::State))
+    // A peer once bound stays bound, and no machine returns to REQ.
+    &&& (old.bound && !(old.state is Req) ==> new.bound && new.peer == old.peer)
+    &&& (!(old.state is Req) ==> !(new.state is Req))
     &&& (r is Err ==> new == old)
     &&& (r matches Ok(a) ==> {
         &&& !(old.state is Ended)
@@ -785,6 +788,9 @@ impl Machine {
             open_list(old(acts)@),
         ensures
             final(self).inv(),
+            final(self).bound == old(self).bound,
+            final(self).peer == old(self).peer,
+            !(final(self).state is Req),
             final(acts)@.len() <= old(acts)@.len() + 3,
             all_ok(final(acts)@),
             if final(self).state is Ended {

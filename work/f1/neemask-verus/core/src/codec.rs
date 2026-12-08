@@ -1576,7 +1576,7 @@ impl Packet {
 // Executable encoding
 // ---------------------------------------------------------------------------
 
-fn push_all(out: &mut Vec<u8>, s: &[u8])
+pub fn push_all(out: &mut Vec<u8>, s: &[u8])
     ensures
         final(out)@ == old(out)@ + s@,
 {
@@ -1595,7 +1595,7 @@ fn push_all(out: &mut Vec<u8>, s: &[u8])
     assert(s@.subrange(0, s.len() as int) =~= s@);
 }
 
-fn push_be16(out: &mut Vec<u8>, x: u16)
+pub fn push_be16(out: &mut Vec<u8>, x: u16)
     ensures
         final(out)@ == old(out)@ + be16_seq(x),
 {
