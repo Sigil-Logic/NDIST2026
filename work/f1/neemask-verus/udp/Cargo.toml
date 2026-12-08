@@ -9,6 +9,9 @@ license = "CC-BY-NC-SA-4.0"
 pqtftp-core = { path = "../core" }
 hmac = "0.12"
 sha2 = "0.10"
+hkdf = "0.12"
+getrandom = "0.2"
+libcrux-ml-kem = { version = "0.0.12", features = ["mlkem768"] }
 
 [dev-dependencies]
 serde_json = "1"

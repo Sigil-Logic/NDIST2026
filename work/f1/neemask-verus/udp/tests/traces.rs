@@ -12,7 +12,8 @@ use pqtftp_core::integrity::{Integ, Verdict};
 use pqtftp_core::machine::{Action, Endpoint, Event, Machine, Outcome, Status, TidClass};
 use pqtftp_core::negotiate::*;
 use pqtftp_core::pq::{KeySource, PqEndpoint};
-use pqtftp_udp::crypto::{sha256, HmacSha256};
+use pqtftp_core::handshake::{HsAction, HsConfig, HsEvent, Initiator, RespConfig, Responder};
+use pqtftp_udp::crypto::{self, sha256, Provider};
 use pqtftp_core::integrity::MacProvider;
 use serde_json::Value;
 use std::cell::RefCell;
@@ -138,8 +139,25 @@ fn eval(t: &Term) -> Vec<u8> {
                 "H" => sha256(&[&cat(a)]).to_vec(),
                 "MAC" => {
                     let k: [u8; 32] = eval(&a[0]).try_into().expect("a 32-octet key");
-                    HmacSha256.mac(&k, &cat(&a[1..])).to_vec()
+                    Provider.mac(&k, &cat(&a[1..])).to_vec()
                 }
+                "KDF" => {
+                    let k: [u8; 32] = eval(&a[0]).try_into().expect("a 32-octet key");
+                    crypto::kdf(&k, &eval(&a[1]), &cat(&a[2..])).to_vec()
+                }
+                // A KEM secret key is a real ML-KEM-768 decapsulation key
+                // (see load_symbols); any other key's public half is a hash.
+                "PK" => {
+                    let sk = eval(&a[0]);
+                    if sk.len() == crypto::KEM_SK_LEN {
+                        crypto::kem_pk_of(&sk)
+                    } else {
+                        sha256(&[b"pqtftp-trace-pk", &sk]).to_vec()
+                    }
+                }
+                "KEM_CT" => crypto::kem_encaps(&eval(&a[0]), &eval(&a[1]).try_into().unwrap()).0.to_vec(),
+                "KEM_SS" => crypto::kem_encaps(&eval(&a[0]), &eval(&a[1]).try_into().unwrap()).1.to_vec(),
+                "KEM_DEC" => crypto::kem_decaps(&eval(&a[0]), &eval(&a[1])).to_vec(),
                 x => panic!("term {x} is not supported by this runner"),
             }
         }
@@ -156,11 +174,21 @@ fn load_symbols(t: &Value) {
         if let Some(desc) = v.get("fresh") {
             let _ = desc;
             let len = v["len"].as_u64().unwrap() as usize;
-            let val = fresh(k, len);
+            // A fresh KEM secret key must be a real one: derive a key pair
+            // from the symbol's seed.
+            let val = if len == crypto::KEM_SK_LEN {
+                crypto::kem_keypair(fresh(k, 64).try_into().unwrap()).0
+            } else {
+                fresh(k, len)
+            };
             SYMS.with(|s| s.borrow_mut().insert(k.clone(), val));
         }
     }
     pending.retain(|(_, v)| v.get("term").is_some());
+    // A term whose symbols are not yet defined panics; catch it quietly and
+    // try again in the next round.
+    let hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(|_| {}));
     while !pending.is_empty() {
         let before = pending.len();
         pending.retain(|(k, v)| {
@@ -174,8 +202,12 @@ fn load_symbols(t: &Value) {
                 Err(_) => true,
             }
         });
-        assert!(pending.len() < before, "unresolvable symbols: {:?}", pending.iter().map(|p| &p.0).collect::<Vec<_>>());
+        if pending.len() == before {
+            std::panic::set_hook(hook);
+            panic!("unresolvable symbols: {:?}", pending.iter().map(|p| &p.0).collect::<Vec<_>>());
+        }
     }
+    std::panic::set_hook(hook);
 }
 
 fn corpus_dir() -> PathBuf {
@@ -440,6 +472,173 @@ fn agreed_match(v: &Value, a: &Agreed) -> bool {
     ok
 }
 
+fn agreed_in(v: &Value) -> Agreed {
+    let mut accepted = 0u8;
+    for n in v.get("accepted").and_then(|x| x.as_array()).into_iter().flatten() {
+        accepted |= match n.as_str().unwrap() {
+            "blksize" => ACC_BLKSIZE,
+            "timeout" => ACC_TIMEOUT,
+            "tsize" => ACC_TSIZE,
+            "pq" => ACC_PQ,
+            x => panic!("unknown accepted option {x}"),
+        };
+    }
+    let fixed = |k: &str, n: usize| -> Vec<u8> { v.get(k).map(bytes_in).unwrap_or_else(|| vec![0; n]) };
+    Agreed {
+        blksize: get_u64(v, "blksize") as u16,
+        timeout_s: get_u64(v, "timeout_s") as u8,
+        tsize_known: flag(v, "tsize_known"),
+        tsize: get_u64(v, "tsize") as u32,
+        pq: flag(v, "pq"),
+        accepted,
+        session_id: fixed("session_id", 8).try_into().unwrap(),
+        xfer_nonce: fixed("xfer_nonce", 16).try_into().unwrap(),
+    }
+}
+
+fn keys_match(out: &Value, kd: &[u8; 32], ka: &[u8; 32]) -> bool {
+    out.get("data_key").map_or(true, |x| bytes_match(x, kd)) && out.get("ack_key").map_or(true, |x| bytes_match(x, ka))
+}
+
+fn hs_action_match(v: &Value, a: &HsAction, names: &BTreeMap<String, Endpoint>) -> bool {
+    let kind = v["action"].as_str().unwrap();
+    match (kind, a) {
+        ("SEND", HsAction::Send { dest, packet }) => {
+            v.get("dest").map_or(true, |e| {
+                let w = endpoint(e.as_str().unwrap(), names);
+                w.addr == dest.addr && w.port == dest.port
+            }) && v.get("packet").map_or(true, |p| packet_match(p, packet))
+        }
+        ("SET_TIMER", HsAction::SetTimer { ms, generation }) => {
+            v.get("ms").map_or(true, |x| int(x) == *ms as u64)
+                && v.get("generation").map_or(true, |x| int(x) == *generation as u64)
+        }
+        ("CANCEL_TIMER", HsAction::CancelTimer) => true,
+        ("ESTABLISHED", HsAction::Established { sid }) => v.get("session_id").map_or(true, |x| bytes_match(x, sid)),
+        ("FAILED", HsAction::Failed { outcome, error_code }) => {
+            v.get("outcome").map_or(true, |x| x.as_str().unwrap() == outcome_name(*outcome))
+                && v.get("error_code").map_or(true, |x| int(x) == *error_code as u64)
+        }
+        _ => false,
+    }
+}
+
+/// `hs_initiator`: the device's handshake machine.
+fn hs_initiator_step(step: &Value, setup: &Value, names: &BTreeMap<String, Endpoint>, m: &mut Option<Initiator>) -> StepResult {
+    let input = &step["in"];
+    if input.get("op").and_then(|o| o.as_str()) == Some("keys") {
+        let r = m.as_ref().ok_or("no machine")?.transfer_keys(&Provider, &packet_in(&input["request"]), &agreed_in(&input["agreed"]));
+        return match r {
+            Err(_) => status_ok(step, "E_STATE").and_then(|_| empty_ok(step)),
+            Ok((kd, ka)) => {
+                status_ok(step, "OK")?;
+                if keys_match(&step["out"], &kd, &ka) { Ok(()) } else { Err("keys differ".into()) }
+            }
+        };
+    }
+    let c = &setup["config"];
+    let r: Result<Vec<HsAction>, &str> = match input["event"].as_str().unwrap() {
+        "START" => {
+            let cfg = HsConfig {
+                retransmit_max: get_u64(c, "retransmit_max") as u8,
+                auth_failure_max: get_u64(c, "auth_failure_max") as u8,
+                rto_initial_ms: get_u64(c, "rto_initial_ms") as u32,
+                rto_max_ms: get_u64(c, "rto_max_ms") as u32,
+            };
+            let pk = bytes_in(&setup["anchors"]["server_kem_pk"]);
+            let server = endpoint(input["server"].as_str().unwrap(), names);
+            let e: [u8; 32] = bytes_in(&input["kem_entropy"]).try_into().unwrap();
+            let n: [u8; 32] = bytes_in(&input["nonce"]).try_into().unwrap();
+            match Initiator::start(&Provider, cfg, &pk, server, &e, &n) {
+                Ok((mm, a)) => {
+                    *m = Some(mm);
+                    Ok(a)
+                }
+                Err(_) => Err("E_INVALID_ARGUMENT"),
+            }
+        }
+        ev => {
+            let mm = m.as_mut().ok_or("no machine")?;
+            let e = match ev {
+                "PACKET" => HsEvent::Packet {
+                    source: endpoint(input["source"].as_str().unwrap(), names),
+                    packet: packet_in(&input["packet"]),
+                },
+                "MALFORMED" => HsEvent::Malformed { source: endpoint(input["source"].as_str().unwrap(), names) },
+                "TIMER" => HsEvent::Timer { generation: int(&input["generation"]) as u32 },
+                "CANCEL" => HsEvent::Cancel,
+                x => panic!("unknown handshake event {x}"),
+            };
+            mm.step(&Provider, e).map_err(|_| "E_STATE")
+        }
+    };
+    match r {
+        Err(st) => status_ok(step, st).and_then(|_| empty_ok(step)),
+        Ok(acts) => {
+            status_ok(step, "OK")?;
+            let exp = step["out"].as_array().unwrap();
+            if exp.len() == acts.len() && exp.iter().zip(&acts).all(|(e, a)| hs_action_match(e, a, names)) {
+                Ok(())
+            } else {
+                Err(format!("got {acts:?}"))
+            }
+        }
+    }
+}
+
+/// `hs_responder`: the server's session table.
+fn hs_responder_step(step: &Value, names: &BTreeMap<String, Endpoint>, t: &mut Responder) -> StepResult {
+    let input = &step["in"];
+    let out = &step["out"];
+    let now = int(&input["now_ms"]) as u32;
+    let sid_in = || -> [u8; 8] { bytes_in(&input["sid"]).try_into().unwrap() };
+    match input["op"].as_str().unwrap() {
+        "handle" => {
+            let source = endpoint(input["source"].as_str().unwrap(), names);
+            match t.handle(&Provider, now, source, &packet_in(&input["packet"])) {
+                Err(_) => status_ok(step, "E_STATE").and_then(|_| empty_ok(step)),
+                Ok(None) => {
+                    status_ok(step, "OK")?;
+                    if out.get("refused") == Some(&Value::Bool(true)) { Ok(()) } else { Err("refused".into()) }
+                }
+                Ok(Some(HsAction::Send { dest, packet })) => {
+                    status_ok(step, "OK")?;
+                    let dest_ok = out.get("dest").map_or(false, |e| {
+                        let w = endpoint(e.as_str().unwrap(), names);
+                        w.addr == dest.addr && w.port == dest.port
+                    });
+                    if dest_ok && out.get("packet").map_or(false, |p| packet_match(p, &packet)) {
+                        Ok(())
+                    } else {
+                        Err(format!("replied {packet:?}"))
+                    }
+                }
+                Ok(Some(other)) => Err(format!("unexpected {other:?}")),
+            }
+        }
+        "lookup" => match t.lookup(now, &sid_in()) {
+            Err(_) => status_ok(step, "E_STATE"),
+            Ok(live) => {
+                if out.get("live").map_or(true, |x| int(x) == live as u64) { Ok(()) } else { Err(format!("live {live}")) }
+            }
+        },
+        "expire" => match t.expire(now) {
+            Err(_) => status_ok(step, "E_STATE"),
+            Ok(n) => {
+                if out.get("wiped").map_or(true, |x| int(x) == n as u64) { Ok(()) } else { Err(format!("wiped {n}")) }
+            }
+        },
+        "keys" => match t.transfer_keys(&Provider, now, &sid_in(), &packet_in(&input["request"]), &agreed_in(&input["agreed"])) {
+            Err(_) => status_ok(step, "E_INVALID_ARGUMENT").and_then(|_| empty_ok(step)),
+            Ok((kd, ka)) => {
+                status_ok(step, "OK")?;
+                if keys_match(out, &kd, &ka) { Ok(()) } else { Err("keys differ".into()) }
+            }
+        },
+        x => panic!("unknown responder op {x}"),
+    }
+}
+
 fn status_name(s: Status) -> &'static str {
     match s {
         Status::InvalidArgument => "E_INVALID_ARGUMENT",
@@ -677,7 +876,7 @@ impl EndpointRun {
                         packet: Packet::Error { code, msg: vec![] },
                     }]),
                     Ok(Decision::Proceed { send_oack, agreed }) => {
-                        match PqEndpoint::start_responder(&HmacSha256, &keys, self.cfg, source, agreed, send_oack, now, afm) {
+                        match PqEndpoint::start_responder(&Provider, &keys, self.cfg, source, agreed, send_oack, now, afm) {
                             Ok((e, a)) => {
                                 pq.e = Some(e);
                                 Ok(a)
@@ -713,7 +912,7 @@ impl EndpointRun {
                     "CANCEL" => Event::Cancel { code: int(&input["error_code"]) as u16 },
                     x => panic!("unknown event {x}"),
                 };
-                e.step(&HmacSha256, &keys, ev, now)
+                e.step(&Provider, &keys, ev, now)
             }
         };
         compare(step, &result, &self.names)
@@ -726,7 +925,7 @@ fn integrity_step(step: &Value, g: &mut Option<Integ>) -> StepResult {
     let out = &step["out"];
     let gi = g.as_mut().unwrap();
     match input["op"].as_str().unwrap() {
-        "wrap" => match gi.wrap(&HmacSha256, &packet_in(&input["packet"])) {
+        "wrap" => match gi.wrap(&Provider, &packet_in(&input["packet"])) {
             Err(_) => status_ok(step, "E_STATE").and_then(|_| empty_ok(step)),
             Ok(w) => {
                 status_ok(step, "OK")?;
@@ -738,7 +937,7 @@ fn integrity_step(step: &Value, g: &mut Option<Integ>) -> StepResult {
             }
         },
         op @ ("unwrap" | "malformed") => {
-            let r = if op == "unwrap" { gi.unwrap(&HmacSha256, &packet_in(&input["packet"])) } else { gi.note_malformed() };
+            let r = if op == "unwrap" { gi.unwrap(&Provider, &packet_in(&input["packet"])) } else { gi.note_malformed() };
             match r {
                 Err(_) => status_ok(step, "E_STATE").and_then(|_| empty_ok(step)),
                 Ok(v) => {
@@ -921,7 +1120,7 @@ fn run_trace(t: &Value) -> (bool, String) {
     let setup = t.get("setup").cloned().unwrap_or(Value::Null);
     let mut run = EndpointRun {
         names: names.clone(),
-        cfg: setup.get("config").map(config_in).unwrap_or(Config {
+        cfg: setup.get("config").filter(|_| matches!(subject, "endpoint" | "pq_endpoint" | "oack_check")).map(config_in).unwrap_or(Config {
             role: Role::Initiator,
             direction: Direction::Read,
             pq_required: false,
@@ -941,6 +1140,19 @@ fn run_trace(t: &Value) -> (bool, String) {
             e: None,
         }),
     };
+    let mut hs_init: Option<Initiator> = None;
+    let mut hs_resp = (subject == "hs_responder").then(|| {
+        let c = &setup["config"];
+        let cfg = RespConfig {
+            table_max: get_u64(c, "table_max") as u16,
+            refuse_when_full: flag(c, "refuse_when_full"),
+            session_lifetime_ms: get_u64(c, "session_lifetime_ms") as u32,
+        };
+        let refuse_bit = features(setup.get("build").and_then(|b| b.get("features"))) & F_REFUSE_WHEN_FULL != 0;
+        Responder::new(cfg, bytes_in(&setup["server_sk"]), bytes_in(&setup["server_pk"]), refuse_bit)
+            .ok()
+            .expect("a valid responder configuration")
+    });
     let mut integ = (subject == "integrity").then(|| {
         let k = setup_keys(&setup);
         Integ::new(k.data, k.ack, get_u64(&setup, "auth_failure_max") as u8).ok().expect("a valid limit")
@@ -950,6 +1162,8 @@ fn run_trace(t: &Value) -> (bool, String) {
         let r = match subject {
             "endpoint" | "pq_endpoint" => run.step(step),
             "integrity" => integrity_step(step, &mut integ),
+            "hs_initiator" => hs_initiator_step(step, &setup, &names, &mut hs_init),
+            "hs_responder" => hs_responder_step(step, &names, hs_resp.as_mut().unwrap()),
             "decode" => decode_step(step),
             "encode" => encode_step(step),
             "request_decide" => request_decide_step(step, &run.build),
@@ -971,13 +1185,13 @@ fn run_trace(t: &Value) -> (bool, String) {
 }
 
 #[test]
-fn corpus_f1_f2_f4() {
+fn corpus_f1_to_f4() {
     let mut files: Vec<_> = std::fs::read_dir(corpus_dir())
         .expect("trace corpus")
         .map(|e| e.unwrap().path())
         .filter(|p| {
             let n = p.file_name().unwrap().to_string_lossy().to_string();
-            n.starts_with("pqt-tr-f1-") || n.starts_with("pqt-tr-f2-") || n.starts_with("pqt-tr-f4-")
+            n.starts_with("pqt-tr-f1-") || n.starts_with("pqt-tr-f2-") || n.starts_with("pqt-tr-f3-") || n.starts_with("pqt-tr-f4-")
         })
         .collect();
     files.sort();

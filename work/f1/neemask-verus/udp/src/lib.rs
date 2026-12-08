@@ -10,7 +10,9 @@
 pub mod crypto;
 
 use pqtftp_core::codec::{self, Limits, Packet};
-use pqtftp_core::machine::{Action, Endpoint, Event, Machine, Outcome, TidClass};
+use pqtftp_core::handshake::{HsAction, HsConfig, HsEvent, HsState, Initiator, RespConfig, Responder};
+use pqtftp_core::machine::{Action, Endpoint, Event, Machine, Outcome, Status, TidClass};
+use pqtftp_core::pq::{KeySource, PqEndpoint};
 use pqtftp_core::negotiate::*;
 use std::collections::VecDeque;
 use std::io;
@@ -93,6 +95,7 @@ pub fn to_socket_addr(e: &Endpoint) -> SocketAddr {
 }
 
 /// Monotonic milliseconds, modulo 2^32, as every part's time arithmetic is.
+#[derive(Clone, Copy)]
 pub struct Clock(Instant);
 
 impl Clock {
@@ -147,9 +150,55 @@ pub fn send_packet(sock: &UdpSocket, dest: &Endpoint, p: &Packet) -> io::Result<
 /// Run one transfer to its end: the driver loop of 07-c-api.md §8.
 ///
 /// `acts` are the start actions the machine emitted.
+/// One transfer as the driver sees it: a plain F1 machine, or F1 composed
+/// with F4.
+pub trait Stepper {
+    fn tid_check(&self, source: &Endpoint) -> Result<TidClass, Status>;
+    fn agreed(&self) -> Agreed;
+    /// Whether datagrams decode with the PQ opcodes.
+    fn pq(&self) -> bool;
+    fn step(&mut self, ev: Event, now_ms: u32) -> Result<Vec<Action>, Status>;
+}
+
+impl Stepper for Machine {
+    fn tid_check(&self, source: &Endpoint) -> Result<TidClass, Status> {
+        Machine::tid_check(self, source)
+    }
+    fn agreed(&self) -> Agreed {
+        Machine::agreed(self)
+    }
+    fn pq(&self) -> bool {
+        false
+    }
+    fn step(&mut self, ev: Event, now_ms: u32) -> Result<Vec<Action>, Status> {
+        Machine::step(self, ev, now_ms)
+    }
+}
+
+/// An authenticated transfer: F1 and F4, with the source of its keys.
+pub struct PqXfer<K: KeySource> {
+    pub e: PqEndpoint,
+    pub keys: K,
+}
+
+impl<K: KeySource> Stepper for PqXfer<K> {
+    fn tid_check(&self, source: &Endpoint) -> Result<TidClass, Status> {
+        self.e.m.tid_check(source)
+    }
+    fn agreed(&self) -> Agreed {
+        self.e.m.agreed()
+    }
+    fn pq(&self) -> bool {
+        true
+    }
+    fn step(&mut self, ev: Event, now_ms: u32) -> Result<Vec<Action>, Status> {
+        self.e.step(&crypto::Provider, &self.keys, ev, now_ms)
+    }
+}
+
 pub fn drive(
     sock: &UdpSocket,
-    m: &mut Machine,
+    m: &mut dyn Stepper,
     acts: Vec<Action>,
     storage: &mut dyn Storage,
     clock: &Clock,
@@ -193,7 +242,7 @@ pub fn drive(
                         let lim = Limits {
                             max_payload: m.agreed().blksize,
                             max_options: MAX_OPTIONS,
-                            pq_enabled: false,
+                            pq_enabled: m.pq(),
                         };
                         let dg = &buf[..n];
                         match codec::decode(dg, lim) {
@@ -221,7 +270,7 @@ pub fn drive(
 /// been performed.
 fn perform(
     sock: &UdpSocket,
-    m: &mut Machine,
+    m: &mut dyn Stepper,
     acts: Vec<Action>,
     storage: &mut dyn Storage,
     clock: &Clock,
@@ -523,21 +572,44 @@ pub fn serve(
     sock: UdpSocket,
     root: std::path::PathBuf,
     write: bool,
+    pq: Option<PqServer>,
     log: fn(&str),
 ) -> io::Result<()> {
     use std::collections::HashSet;
     use std::sync::{Arc, Mutex};
     let live: Arc<Mutex<HashSet<(SocketAddr, Vec<u8>)>>> = Arc::new(Mutex::new(HashSet::new()));
+    let server_clock = Clock::new();
+    let protect_all = pq.as_ref().map_or(false, |p| p.protect_all);
+    let responder: Option<Arc<Mutex<Responder>>> = match pq {
+        Some(p) => {
+            let cfg = RespConfig {
+                table_max: SESSION_TABLE_MAX,
+                refuse_when_full: false,
+                session_lifetime_ms: SESSION_LIFETIME_MS,
+            };
+            let r = Responder::new(cfg, p.sk, p.pk, false)
+                .map_err(|_| io::Error::other("bad responder configuration"))?;
+            Some(Arc::new(Mutex::new(r)))
+        }
+        None => None,
+    };
     // Names being written: to a WRQ they exist already (ERROR 6), so two
     // writers never race for one name.
     let writing: Arc<Mutex<HashSet<std::path::PathBuf>>> = Arc::new(Mutex::new(HashSet::new()));
     let local_ip = sock.local_addr()?.ip();
     let mut buf = vec![0u8; 65536];
-    let b = build(write);
+    let mut b = build(write);
+    if responder.is_some() {
+        b.features |= F_PQ;
+    }
     loop {
         let (n, src) = sock.recv_from(&mut buf)?;
         let dg = buf[..n].to_vec();
-        let lim = Limits { max_payload: 512, max_options: MAX_OPTIONS, pq_enabled: false };
+        let lim = Limits { max_payload: 512, max_options: MAX_OPTIONS, pq_enabled: responder.is_some() };
+        if let Some(r) = &responder {
+            // D-F3-4: dead sessions are wiped at least once per lifetime.
+            let _ = r.lock().unwrap().expire(server_clock.now_ms());
+        }
         let req = match codec::decode(&dg, lim) {
             Ok(p) => codec::to_owned(&p, &dg),
             Err(e) => {
@@ -547,6 +619,17 @@ pub fn serve(
                 continue;
             }
         };
+        if let (Packet::KemInit { .. }, Some(r)) = (&req, &responder) {
+            // F3: answer the handshake at its source.  A refusal is silent.
+            match r.lock().unwrap().handle(&crypto::Provider, server_clock.now_ms(), to_endpoint(src), &req) {
+                Ok(Some(HsAction::Send { dest, packet })) => {
+                    let _ = send_packet(&sock, &dest, &packet);
+                    log(&format!("{src}: handshake answered"));
+                }
+                _ => log(&format!("{src}: handshake refused")),
+            }
+            continue;
+        }
         match &req {
             Packet::Req { .. } => {}
             Packet::Error { .. } => continue, // never answer an ERROR
@@ -563,6 +646,11 @@ pub fn serve(
             continue;
         }
         let (mut facts, path) = facts_for(&root, &req);
+        facts.resource_protected = protect_all;
+        if let (Some(r), Some(sid)) = (&responder, pqsid_of(&req)) {
+            facts.session_valid = r.lock().unwrap().lookup(server_clock.now_ms(), &sid).unwrap_or(false);
+        }
+        let decided_at = server_clock.now_ms();
         if let Some(p) = &path {
             if writing.lock().unwrap().contains(p) {
                 facts.file_exists = true;
@@ -594,21 +682,51 @@ pub fn serve(
         }
         let live2 = Arc::clone(&live);
         let writing2 = Arc::clone(&writing);
+        let responder2 = responder.clone();
+        let req2 = req.dup();
         std::thread::spawn(move || {
             let r = (|| -> io::Result<Ending> {
                 let tsock = UdpSocket::bind(SocketAddr::new(local_ip, 0))?;
                 let clock = Clock::new();
                 let dir = if wrq { Direction::Write } else { Direction::Read };
                 let start = |acts_storage: &mut dyn Storage| -> io::Result<Ending> {
-                    let (mut m, acts) = Machine::start_responder(
-                        config(Role::Responder, dir),
-                        to_endpoint(src),
-                        agreed,
-                        send_oack,
-                        clock.now_ms(),
-                    )
-                    .map_err(|e| io::Error::other(format!("start refused: {e:?}")))?;
-                    drive(&tsock, &mut m, acts, acts_storage, &clock)
+                    let refused = |e| io::Error::other(format!("start refused: {e:?}"));
+                    match (&responder2, agreed.pq) {
+                        (Some(r), true) => {
+                            // An authenticated transfer: F4 is keyed now, from the
+                            // session the request named (D-F3-3).
+                            let keys = SrvKeys {
+                                resp: Arc::clone(r),
+                                now: decided_at,
+                                sid: agreed.session_id,
+                                request: req2.dup(),
+                            };
+                            let (e, acts) = PqEndpoint::start_responder(
+                                &crypto::Provider,
+                                &keys,
+                                config(Role::Responder, dir),
+                                to_endpoint(src),
+                                agreed,
+                                send_oack,
+                                clock.now_ms(),
+                                AUTH_FAILURE_MAX,
+                            )
+                            .map_err(refused)?;
+                            let mut x = PqXfer { e, keys };
+                            drive(&tsock, &mut x, acts, acts_storage, &clock)
+                        }
+                        _ => {
+                            let (mut m, acts) = Machine::start_responder(
+                                config(Role::Responder, dir),
+                                to_endpoint(src),
+                                agreed,
+                                send_oack,
+                                clock.now_ms(),
+                            )
+                            .map_err(refused)?;
+                            drive(&tsock, &mut m, acts, acts_storage, &clock)
+                        }
+                    }
                 };
                 if wrq {
                     let tmp = temp_beside(&path);
@@ -650,4 +768,215 @@ pub fn serve(
 
 pub fn error_packet(code: u16) -> Packet {
     Packet::Error { code, msg: pqtftp_core::machine::error_text(code) }
+}
+
+// ---------------------------------------------------------------------------
+// The PQ layer: keys, the handshake, and authenticated transfers
+// ---------------------------------------------------------------------------
+
+pub const AUTH_FAILURE_MAX: u8 = 8; // PQT-PAR-07
+pub const SESSION_TABLE_MAX: u16 = 64; // PQT-PAR-08
+pub const SESSION_LIFETIME_MS: u32 = 300_000;
+
+/// Fresh randomness from the operating system (ASSUMPTIONS.md A-02).
+pub fn random<const N: usize>() -> [u8; N] {
+    let mut b = [0u8; N];
+    getrandom::getrandom(&mut b).expect("the OS random source");
+    b
+}
+
+/// The server's KEM key pair, and whether every file is protected.
+pub struct PqServer {
+    pub sk: Vec<u8>,
+    pub pk: Vec<u8>,
+    pub protect_all: bool,
+}
+
+/// Generate a server key pair: `server.sk` (2400 octets, owner-only) and
+/// `server.pk` (1184 octets, the devices' trust anchor).
+pub fn keygen(dir: &std::path::Path) -> io::Result<()> {
+    let (sk, pk) = crypto::kem_keypair(random());
+    std::fs::create_dir_all(dir)?;
+    let skp = dir.join("server.sk");
+    {
+        use std::io::Write;
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        opts.open(&skp)?.write_all(&sk)?;
+    }
+    std::fs::write(dir.join("server.pk"), pk)?;
+    Ok(())
+}
+
+pub fn load_server(dir: &std::path::Path, protect_all: bool) -> io::Result<PqServer> {
+    let sk = std::fs::read(dir.join("server.sk"))?;
+    let pk = std::fs::read(dir.join("server.pk"))?;
+    if sk.len() != crypto::KEM_SK_LEN || pk.len() != crypto::KEM_PK_LEN {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "not an ML-KEM-768 key pair"));
+    }
+    Ok(PqServer { sk, pk, protect_all })
+}
+
+/// The session a request names, when its pqsid is well formed.
+fn pqsid_of(req: &Packet) -> Option<[u8; 8]> {
+    let Packet::Req { options, .. } = req else { return None };
+    let o = options.iter().find(|o| o.name.eq_ignore_ascii_case(b"pqsid"))?;
+    if o.value.len() != 16 || !o.value.iter().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(c)) {
+        return None;
+    }
+    let s = std::str::from_utf8(&o.value).ok()?;
+    let mut sid = [0u8; 8];
+    for (i, b) in sid.iter_mut().enumerate() {
+        *b = u8::from_str_radix(&s[2 * i..2 * i + 2], 16).ok()?;
+    }
+    Some(sid)
+}
+
+fn hex(b: &[u8]) -> String {
+    b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+/// The server's keys for one transfer, from its session table.
+struct SrvKeys {
+    resp: std::sync::Arc<std::sync::Mutex<Responder>>,
+    now: u32,
+    sid: [u8; 8],
+    request: Packet,
+}
+
+impl KeySource for SrvKeys {
+    fn transfer_keys(&self, agreed: &Agreed) -> ([u8; 32], [u8; 32]) {
+        match self.resp.lock().unwrap().transfer_keys(&crypto::Provider, self.now, &self.sid, &self.request, agreed) {
+            Ok(k) => k,
+            // Unreachable: the decision found the session live, and a decoded
+            // request always binds.  Fail closed: keys nobody knows, so
+            // every tag fails and the transfer aborts.
+            Err(_) => (random(), random()),
+        }
+    }
+}
+
+/// The device's keys for one transfer, from its established handshake.
+struct DevKeys<'a> {
+    hs: &'a Initiator,
+    request: Packet,
+}
+
+impl KeySource for DevKeys<'_> {
+    fn transfer_keys(&self, agreed: &Agreed) -> ([u8; 32], [u8; 32]) {
+        match self.hs.transfer_keys(&crypto::Provider, &self.request, agreed) {
+            Ok(k) => k,
+            // Unreachable, as for the server: fail closed.
+            Err(_) => (random(), random()),
+        }
+    }
+}
+
+/// Run the device's handshake with the server's port (D-F3-1).
+pub fn handshake(sock: &UdpSocket, server: SocketAddr, server_pk: &[u8]) -> io::Result<Initiator> {
+    let cfg = HsConfig {
+        retransmit_max: RETRANSMIT_MAX,
+        auth_failure_max: AUTH_FAILURE_MAX,
+        rto_initial_ms: RTO_INITIAL_MS,
+        rto_max_ms: RTO_MAX_MS,
+    };
+    let (mut hs, mut acts) = Initiator::start(&crypto::Provider, cfg, server_pk, to_endpoint(server), &random(), &random())
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, format!("handshake refused: {e:?}")))?;
+    let mut timer: Option<(Instant, u32)> = None;
+    let mut buf = vec![0u8; 65536];
+    loop {
+        for a in acts.drain(..) {
+            match a {
+                HsAction::Send { dest, packet } => send_packet(sock, &dest, &packet)?,
+                HsAction::SetTimer { ms, generation } => {
+                    timer = Some((Instant::now() + Duration::from_millis(ms as u64), generation))
+                }
+                HsAction::CancelTimer => timer = None,
+                HsAction::Established { .. } => {}
+                HsAction::Failed { outcome, error_code } => {
+                    return Err(io::Error::other(format!(
+                        "handshake failed: {}",
+                        outcome_text(&Ending { outcome, error_code })
+                    )))
+                }
+            }
+        }
+        if hs.state == HsState::Up {
+            return Ok(hs);
+        }
+        let wait = timer.map_or(Duration::from_secs(3600), |(t, _)| t.saturating_duration_since(Instant::now()));
+        sock.set_read_timeout(Some(wait.max(Duration::from_millis(1))))?;
+        let ev = match sock.recv_from(&mut buf) {
+            Ok((n, src)) => {
+                let lim = Limits { max_payload: 512, max_options: MAX_OPTIONS, pq_enabled: true };
+                let dg = &buf[..n];
+                match codec::decode(dg, lim) {
+                    Ok(p) => HsEvent::Packet { source: to_endpoint(src), packet: codec::to_owned(&p, dg) },
+                    Err(_) => HsEvent::Malformed { source: to_endpoint(src) },
+                }
+            }
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock || e.kind() == io::ErrorKind::TimedOut => {
+                match timer {
+                    Some((t, generation)) if Instant::now() >= t => {
+                        timer = None;
+                        HsEvent::Timer { generation }
+                    }
+                    _ => continue,
+                }
+            }
+            Err(e) => return Err(e),
+        };
+        acts = hs.step(&crypto::Provider, ev).map_err(|e| io::Error::other(format!("handshake step: {e:?}")))?;
+    }
+}
+
+/// An authenticated read: handshake, then a request naming the session and
+/// a fresh transfer nonce, with PQRequired (PQT-REQ-309).  The file appears
+/// only if the transfer completes.
+pub fn get_pq(
+    server: SocketAddr,
+    remote: &str,
+    local: &std::path::Path,
+    opts: ClientOptions,
+    server_pk: &[u8],
+) -> io::Result<Ending> {
+    let sock = client_socket(server)?;
+    let mut hs = handshake(&sock, server, server_pk)?;
+    let clock = Clock::new();
+    let x: [u8; 16] = random();
+    let mut req = request(false, remote, opts.blksize, opts.timeout, opts.tsize.then_some(0));
+    if let Packet::Req { options, .. } = &mut req {
+        options.push(codec::Opt { name: b"pqsid".to_vec(), value: hex(&hs.sid).into_bytes() });
+        options.push(codec::Opt { name: b"pqnonce".to_vec(), value: hex(&x).into_bytes() });
+    }
+    let mut cfg = config(Role::Initiator, Direction::Read);
+    cfg.pq_required = true;
+    let mut b = build(false);
+    b.features |= F_PQ | F_PQ_REQUIRED;
+    let (e, acts) = PqEndpoint::start_initiator(cfg, &b, to_endpoint(server), req.dup(), clock.now_ms(), AUTH_FAILURE_MAX)
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, format!("request refused: {e:?}")))?;
+    let tmp = temp_beside(local);
+    let file = std::fs::File::create(&tmp)?;
+    let mut sink = FileSink { file, limit: TSIZE_MAX as u64, written: 0 };
+    let r = {
+        let mut x = PqXfer { e, keys: DevKeys { hs: &hs, request: req } };
+        drive(&sock, &mut x, acts, &mut sink, &clock)
+    };
+    hs.wipe(); // PQT-REQ-311: no further transfer uses this session
+    drop(sink);
+    match r {
+        Ok(end) if end.outcome == Outcome::Completed => {
+            std::fs::rename(&tmp, local)?;
+            Ok(end)
+        }
+        other => {
+            let _ = std::fs::remove_file(&tmp);
+            other
+        }
+    }
 }

@@ -43,7 +43,7 @@ fn await_file(p: &std::path::Path) -> Vec<u8> {
 fn server(root: PathBuf, write: bool) -> SocketAddr {
     let sock = UdpSocket::bind("127.0.0.1:0").unwrap();
     let addr = sock.local_addr().unwrap();
-    std::thread::spawn(move || serve(sock, root, write, quiet));
+    std::thread::spawn(move || serve(sock, root, write, None, quiet));
     addr
 }
 
@@ -185,4 +185,59 @@ fn unanswered_request_is_abandoned() {
     let out = scratch("dead");
     let end = get(addr, "x", &out.join("x"), ClientOptions::default()).unwrap();
     assert_eq!(end.outcome, Outcome::Abandoned);
+}
+
+
+/// End to end with the PQ layer: handshake, authenticated request, tagged
+/// blocks, and a server that serves protected files only to a session.
+#[test]
+fn authenticated_reads() {
+    let keys = scratch("keys");
+    keygen(&keys).unwrap();
+    let pk = std::fs::read(keys.join("server.pk")).unwrap();
+    let root = scratch("pqroot");
+    let out = scratch("pqout");
+    std::fs::write(root.join("fw.bin"), content(100_000, 9)).unwrap();
+    let sock = UdpSocket::bind("127.0.0.1:0").unwrap();
+    let addr = sock.local_addr().unwrap();
+    let pq = load_server(&keys, true).unwrap();
+    std::thread::spawn(move || serve(sock, root, false, Some(pq), quiet));
+    let o = ClientOptions { blksize: Some(1428), timeout: None, tsize: true };
+    // A device holding the right anchor reads the protected file.
+    let end = get_pq(addr, "fw.bin", &out.join("fw.bin"), o, &pk).unwrap();
+    assert_eq!(end.outcome, Outcome::Completed, "{end:?}");
+    assert_eq!(std::fs::read(out.join("fw.bin")).unwrap(), content(100_000, 9));
+    // Without a session, a protected file is refused with ERROR 2
+    // (PQT-REQ-310), whether or not it exists.
+    let end = get(addr, "fw.bin", &out.join("plain"), o).unwrap();
+    assert_eq!((end.outcome, end.error_code), (Outcome::Aborted, 2));
+    let end = get(addr, "absent.bin", &out.join("plain"), o).unwrap();
+    assert_eq!((end.outcome, end.error_code), (Outcome::Aborted, 2));
+}
+
+/// A device with the wrong anchor never establishes: every KEMREPLY's
+/// confirm tag fails, and with one bad reply per KEMINIT the handshake is
+/// abandoned when its retransmissions run out, about a minute (PQT-REQ-304,
+/// 306).  No file appears.  Run with PQTFTP_SLOW=1.
+#[test]
+fn wrong_anchor_never_establishes() {
+    if std::env::var("PQTFTP_SLOW").is_err() {
+        return;
+    }
+    let keys = scratch("keys2");
+    keygen(&keys).unwrap();
+    let root = scratch("pqroot2");
+    let out = scratch("pqout2");
+    std::fs::write(root.join("fw.bin"), content(1000, 9)).unwrap();
+    let sock = UdpSocket::bind("127.0.0.1:0").unwrap();
+    let addr = sock.local_addr().unwrap();
+    let pq = load_server(&keys, true).unwrap();
+    std::thread::spawn(move || serve(sock, root, false, Some(pq), quiet));
+    let o = ClientOptions::default();
+    let other = scratch("otherkeys");
+    keygen(&other).unwrap();
+    let wrong = std::fs::read(other.join("server.pk")).unwrap();
+    let r = get_pq(addr, "fw.bin", &out.join("wrong"), o, &wrong);
+    assert!(r.is_err(), "{r:?}");
+    assert!(!out.join("wrong").exists());
 }

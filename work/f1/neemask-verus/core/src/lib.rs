@@ -7,3 +7,4 @@ pub mod negotiate;
 pub mod machine;
 pub mod integrity;
 pub mod pq;
+pub mod handshake;

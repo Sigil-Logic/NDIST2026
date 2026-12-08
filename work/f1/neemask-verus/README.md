@@ -1,10 +1,10 @@
-# F1, F2 and F4 in Verus: a verified TFTP core, with a client and a server
+# F1 to F4 in Verus: a verified PQ-TFTP core, with a client and a server
 
 **Status**: Draft for review
 **Date**: 2026-12-08
-**Parts**: F1 (transfer state machine, negotiation, TID check), F2 (codec), and F4 (per-block integrity, and its composition with F1)
+**Parts**: F1 (transfer state machine, negotiation, TID check), F2 (codec), F3 (post-quantum handshake, session table, transfer keys), and F4 (per-block integrity, and its composition with F1)
 **Tool**: Verus 0.2026.12.06.d8ac11a (Rust 1.100.1, Z3 bundled)
-**Source**: [`pq-tftp/icd/`](../../../pq-tftp/icd/) layers 3, 6 and 7, and RFC 1350, 1123, 2347, 2348 and 2349; for F4, the Tamarin model in [`work/f3/neemask-tamarin/`](../../f3/neemask-tamarin/)
+**Source**: [`pq-tftp/icd/`](../../../pq-tftp/icd/) layers 3, 6 and 7, and RFC 1350, 1123, 2347, 2348 and 2349; for F3 and F4, the Tamarin model in [`work/f3/neemask-tamarin/`](../../f3/neemask-tamarin/)
 
 ---
 
@@ -12,24 +12,31 @@ A Rust implementation of TFTP's codec and transfer machine, written in Verus and
 
 | Crate | What it is | Verified |
 |---|---|---|
-| [`core/`](core/) | F2's codec (`codec.rs`), F1's negotiation (`negotiate.rs`), F1's transfer machine and TID check (`machine.rs`), F4's integrity layer (`integrity.rs`), and F1 composed with F4 (`pq.rs`).  Pure: no clock, no socket, no file | yes: 236 obligations, 0 errors |
-| [`udp/`](udp/) | The driver loop of 07-c-api.md §8, the `pqtftp` client and `pqtftpd` server, the HMAC-SHA-256 provider (`crypto.rs`), and the trace-corpus runner | no |
+| [`core/`](core/) | F2's codec (`codec.rs`), F1's negotiation (`negotiate.rs`), F1's transfer machine and TID check (`machine.rs`), F3's handshake, session table and key schedule (`handshake.rs`), F4's integrity layer (`integrity.rs`), and F1 composed with F4 (`pq.rs`).  Pure: no clock, no socket, no file, no randomness | yes: 282 obligations, 0 errors |
+| [`udp/`](udp/) | The driver loop of 07-c-api.md §8, the `pqtftp` client and `pqtftpd` server, the crypto provider (`crypto.rs`: ML-KEM-768 from libcrux; SHA-256, HKDF-SHA-256 and HMAC-SHA-256 from RustCrypto), and the trace-corpus runner | no |
 
 ## Running it
 
 ```bash
 # verify (Verus on PATH; see "Installing Verus" below)
-cargo verus verify -p pqtftp-core      # verification results:: 236 verified, 0 errors
+cargo verus verify -p pqtftp-core      # verification results:: 282 verified, 0 errors
 
 # test: the F1/F2 trace corpus, and client against server over loopback UDP
-cargo test -p pqtftp-udp               # 111 traces (F1, F2, F4), 0 failed; 5 loopback tests
+cargo test -p pqtftp-udp               # 131 traces (F1 to F4), 0 failed; 7 loopback tests (PQTFTP_SLOW=1 for the two slow ones)
 
 # use
 cargo build --release
 target/release/pqtftpd -p 6969 -w /srv/tftp            # serve; -w accepts writes
 target/release/pqtftp -b 1428 -s get localhost:6969 fw.bin
 target/release/pqtftp put localhost:6969 image.bin
+
+# with the post-quantum layer: the server's key pair, and the device's anchor
+target/release/pqtftpd --keygen keys                     # keys/server.sk (0600), keys/server.pk
+target/release/pqtftpd -p 6969 -K keys -P /srv/tftp      # -P: every file only over PQ
+target/release/pqtftp -k keys/server.pk -b 1428 -s get localhost:6969 fw.bin
 ```
+
+With `-k`, the client runs the handshake, sends `pqsid` and a fresh `pqnonce`, requires PQ (PQRequired), and checks every block's tag.  A client without `-k`, or curl, is refused a protected file with ERROR 2.
 
 A plain `cargo build` compiles the same source: Verus's specifications and proofs are erased.
 
@@ -58,6 +65,14 @@ Every function in `core/` is verified, so none of it can panic, overflow, divide
 | PQT-SC-211.1 | block numbers never wrap.  The machine counts blocks in `u16`, and Verus forbids overflow, so `n + 1` had to be proved in range: the invariant that a sender which may need block n + 1 has `n < 65535` follows from D-F1-8's block ceiling | `inv`, `Machine::on_data_ready`, `Machine::receive` |
 | PQT-SC-202.1 | the TID check's reply to a foreign datagram is ERROR 5 addressed to that datagram's own source, and the check cannot modify the machine (`&self`) | `Machine::tid_check` |
 | PQT-SC-104.1 | every block number is 16 bits, in the specification as in the code | the types |
+| PQT-REQ-304 | the device goes UP only on a KEMREPLY from the server's own endpoint carrying the device's session id and the tag `spec_mac(Kc, sid)`, with `Kc` and `sid` derived by D-F3-2 from the KEM's shared secret, the server's key, the device's nonce, and the ciphertext; a bad reply counts toward the limit and changes nothing else | `Initiator::step`, `Initiator::inv` |
+| D-F3-2 | the session id, session key, confirmation key and tag are exactly D-F3-2's schedule over the ideal primitives | `schedule`, `schedule_ok` |
+| PQT-SC-306.1 | everything the device sends is the KEMINIT, octet for octet, to the server | `Initiator::step` |
+| D-F3-1 | handshake packets from any endpoint but the server's change nothing; UP and DOWN are terminal, each reached once, through CANCEL_TIMER | `Initiator::step` |
+| PQT-REQ-305 | the server's KEMREPLY is a function of the KEMINIT and the server's key pair (`reply_for`), sent to the KEMINIT's source; a KEMINIT whose session is live changes nothing, so it neither duplicates nor renews it (PQT-SC-305.1, 307.2) | `Responder::handle` |
+| PQT-REQ-307 | the table holds exactly `table_max` slots, never more; a refused KEMINIT changes nothing (PQT-SC-307.3) | `Responder::inv`, `Responder::handle` |
+| PQT-SC-311.2 | `expire` changes nothing `lookup` can see | `Responder::expire` |
+| PQT-REQ-308 | a transfer's data and ACK keys are `KDF(Kx, "PQT-v1 data")` and `KDF(Kx, "PQT-v1 ack")` of one `Kx = KDF(Ks, "PQT-v1 transfer", H(B))`; no session not live has keys | `transfer_keys`, `Responder::transfer_keys` |
 | PQT-REQ-401, 402 | F4's wrap turns DATA into ADATA tagged `spec_mac(Kdata, be16(block) ‖ payload)` and ACK into AACK tagged `spec_mac(Kack, be16(block))`, and lets no plain DATA or ACK out | `Integ::wrap` |
 | PQT-REQ-403 | what F4 passes to F1 as DATA (ACK) arrived as ADATA (AACK) carrying exactly that tag under exactly that key; a wrong tag, the other key's tag, or a plain DATA or ACK never passes | `Integ::unwrap` |
 | PQT-REQ-309 | a plain DATA or ACK in an authenticated transfer never passes | `Integ::unwrap` |
@@ -67,7 +82,7 @@ Every function in `core/` is verified, so none of it can panic, overflow, divide
 | PQT-SC-403.1 | in the composition, a packet F4 fails, short of the limit, produces no action and leaves F1's state, timer included, exactly as it was | `PqEndpoint::step` |
 | PQT-REQ-401, 402 (composed) | once F4 is keyed, no plain DATA or ACK leaves the composition, short of an ABORT, whose ERROR 2 goes out unwrapped as D-F4-3 says | `PqEndpoint::step` |
 
-The trusted base is Verus, Z3, Rust's compiler, and vstd's specifications of `Vec` and slices, and, for F4, one stated assumption: that an implementation of the `MacProvider` trait computes `spec_mac`, the uninterpreted ideal MAC of ASSUMPTIONS.md A-01.  `udp/src/crypto.rs` implements it with HMAC-SHA-256 from RustCrypto.  Nothing else is assumed about the MAC, and the proofs hold for any function in its place.  The source contains no `assume`, `admit`, `external_body`, `external`, or `unsafe`:
+The trusted base is Verus, Z3, Rust's compiler, and vstd's specifications of `Vec` and slices, and, for the PQ layer, one stated assumption: that implementations of the `MacProvider` and `Crypto` traits compute the uninterpreted ideal primitives of ASSUMPTIONS.md A-01, `spec_mac`, `spec_hash`, `spec_kdf`, `spec_kem_ct`, `spec_kem_ss`, and `spec_kem_dec`.  `udp/src/crypto.rs` implements them with ML-KEM-768 from libcrux and SHA-256, HKDF-SHA-256 and HMAC-SHA-256 from RustCrypto.  Nothing else is assumed about the primitives, and the proofs hold for any functions in their place.  The source contains no `assume`, `admit`, `external_body`, `external`, or `unsafe`:
 
 ```bash
 grep -rnE 'assume\(|admit\(|external_body|verifier::external\b|unsafe' --include='*.rs' core/ udp/
@@ -82,14 +97,17 @@ So that nobody reads more into "verified" than is there:
 - **The machine is not proved equal to D-F1-1's tables.**  The codec has a full functional specification.  The machine has the properties in the table above, which are the requirements the corpus's reject traces are about, but no `spec_step` it refines.  Its exact action lists, the RTO estimator's values, and the OACK check's individual rejections are tested by the corpus, not proved.
 - **`request_decide`, `in_domain`, `build_conditions`, and most of `oack_check` are verified only for safety** (no panic or overflow) and for the few postconditions they state.  Their order of checks, D-F1-4, is tested by the `request_decide` traces.
 - **F4's security is not proved here, only its conformance.**  Verus proves that F4 does what D-F4-1 and D-F4-2 say, over an ideal MAC.  That doing so makes the protocol secure is the Tamarin model's claim ([`work/f3/neemask-tamarin/`](../../f3/neemask-tamarin/)), and the two are linked by reading, not by a proof: `spec_mac`, `data_msg`, and `ack_msg` here are the model's `mac(Kdata, <n, p>)` and `mac(Kack, n)`.
-- **No F3 yet.**  The composition takes its transfer keys from a `KeySource`; the traces supply them from their setup, and F3's handshake and D-F3-3's key derivation are still to come.
+- **D-F3-3's binding is proved only in shape.**  `transfer_keys` is proved to derive both keys from one `Kx` over a hash of some binding `B`.  That `B` is exactly D-F3-3's octets, options sorted by lower-cased name, is tested by the F3 traces (F3-001, F3-011, F3-013 check the keys octet for octet), not proved.
+- **The session table's choice of slot is tested, not proved**: the lowest empty or dead slot, and, when every slot is live, the oldest by age with the lowest slot winning a tie (F3-010, F3-015, F3-016, F3-018, F3-020).  What is proved is that the table stays bounded, that a live session is never duplicated or renewed, and that a refusal changes nothing.
+- **Wiping is partial.**  F4's keys, the device's session keys, and the server's table are overwritten on wipe and expiry, as stated.  The shared secret and intermediate keys a call computes and drops are not explicitly zeroed, and session entries are `Copy`, so stack copies may linger; `zeroize` in the driver would be the next step.
 - **The driver (`udp/`) is not verified.**  It is ordinary Rust: sockets, the clock, the timer, files, the served root.
 - **No liveness.**  Nothing proves that a transfer finishes; RFC 1350 §6 says it cannot be, and PQT-SC-212.3 forbids claiming it.
 
 ## What is tested
 
-- **The trace corpus**: all 111 F1, F2 and F4 traces (78 F1, 13 F2, 20 F4) pass: every `accept` trace step for step, and every `reject` trace at the step its mistake shows, for the right reason.  A mutated RTO estimator fails F1-016, F1-032, and F1-033, and a receiver that re-acknowledges DATA 0 fails F1-006, so the runner is not vacuous.  For F4, ACKs tagged under the data key fail F4-001 to 003 and F4-101, and a composition that hands F1 the wrapped packet stalls F4-101 to 103 and F4-106, as reject trace F4-105 predicts.  The F4 traces write keys and tags as symbols; the runner instantiates each fresh symbol as deterministic pseudo-random octets and evaluates each term with the real provider (MAC as HMAC-SHA-256, H as SHA-256), so two terms have equal octets exactly when they are equal terms, short of a hash collision.
+- **The trace corpus**: all 131 F1 to F4 traces (78 F1, 13 F2, 20 F3, 20 F4) pass: every `accept` trace step for step, and every `reject` trace at the step its mistake shows, for the right reason.  A mutated RTO estimator fails F1-016, F1-032, and F1-033, and a receiver that re-acknowledges DATA 0 fails F1-006, so the runner is not vacuous.  For F4, ACKs tagged under the data key fail F4-001 to 003 and F4-101, and a composition that hands F1 the wrapped packet stalls F4-101 to 103 and F4-106, as reject trace F4-105 predicts.  For F3, a device that accepts a KEMREPLY with a good session id or a good tag, rather than both, fails F3-002 and F3-006 and is not rejected by F3-003 (and fails its Verus proof); transfer keys that leave out the filename fail F3-001, F3-009 and F3-011.  The F4 traces write keys and tags as symbols; the runner instantiates each fresh symbol as deterministic pseudo-random octets and evaluates each term with the real provider (MAC as HMAC-SHA-256, H as SHA-256), so two terms have equal octets exactly when they are equal terms, short of a hash collision.  A fresh KEM secret key is a real ML-KEM-768 key pair derived from the symbol's seed, and `KEM_CT`, `KEM_SS` and `KEM_DEC` are libcrux's encapsulation and decapsulation, so the F3 traces run against the real KEM.
 - **Loopback** (`udp/tests/loopback.rs`): reads of empty, short, block-multiple, and 300 kB files at blksize 8, 512, and 1428; writes; ERROR 1, 2, 4, and 6 refusals; netascii and mail refused; malformed requests; ERROR 5 to a foreign TID with the transfer continuing; a duplicate ACK left unanswered.
+- **Loopback with PQ**: a handshake and an authenticated read of a protected file; ERROR 2 for the same file, and for a missing protected file, without a session (PQT-SC-310.1, 310.2); and, with `PQTFTP_SLOW=1`, a device holding the wrong anchor never establishing.
 - **Interoperation**: `pqtftpd` serves curl 8.7.1 (with `--tftp-blksize`, and tsize) and macOS's BSD `tftp`, reading and writing.
 
 ## Decisions this implementation makes
@@ -99,7 +117,7 @@ The ICD's, recorded in its profiles; this implementation follows them:
 - **octet mode only.**  netascii and mail are refused with ERROR 4 (PQT-REQ-103).  RFC 1123 §4.2.4 makes netascii a MUST, so this is a deliberate restriction, not RFC compliance.
 - **Build constants** (PQT-REQ-235): blksize ceiling 1428 (PQT-PAR-01), timeout 1 to 60 s, transfer ceiling 64 MiB (PQT-PAR-03), 16 options, 5 retransmissions per packet; RTO 1 s initially, 200 ms to 60 s, and a 3 s dally.  They are in `udp/src/lib.rs`, not configuration.
 - **Block numbers do not wrap** (PQT-REQ-211): the largest file is 65535 × blksize − 1 octets.
-- **No handshake yet.**  The codec handles the PQ packets (F2's half of PQT-REQ-110) and F4 is done and composed with F1, but without F3 there are no transfer keys, so the client and server still run with the PQ feature off.
+- **The PQ layer is opt-in.**  The server answers handshakes with `-K`, and protects every file with `-P` (a per-file policy is a driver choice the ICD leaves to the server).  The client authenticates with `-k`, for reads only, and then requires PQ.  PQ-layer constants: `auth_failure_max` 8 (PQT-PAR-07), a session table of 64 (PQT-PAR-08), 300 s session lifetime.  The server evicts the oldest live session when the table is full (no RefuseWhenFull).
 
 The driver's:
 
@@ -107,6 +125,8 @@ The driver's:
 - **Names resolve inside the root by their text alone**: an absolute name, any `..` component, or a backslash is outside it (ERROR 2), whatever exists there (PQT-REQ-214).
 
 ## Findings
+
+- **A device holding the wrong anchor takes about a minute to give up.**  Each KEMINIT draws one bad KEMREPLY, and only bad replies count toward `auth_failure_max` (8), so with 5 retransmissions the handshake ends abandoned after the full backoff (1 + 2 + 4 + 8 + 16 + 32 s), never aborted.  That is D-F3-1 as written; whether a misprovisioned device should fail faster is a question for the ICD.
 
 - **PQT-REQ-213 (broadcast requests) is not met by this server.**  Rust's `std::net::UdpSocket` does not report a datagram's destination address, so the driver cannot tell a broadcast request from a unicast one.  Meeting it needs `IP_PKTINFO`/`IP_RECVDSTADDR`, or binding to a unicast address only (`-l`).
 - **D-F1-1 does not say what a receiver does with a DATA longer than the agreed blksize** that reaches it as a PACKET.  Through F2 it cannot: the codec refuses it as `PAYLOAD_TOO_LONG`, and it arrives as MALFORMED.  The machine treats it as malformed (ERROR 4, aborted), which keeps `DELIVER` within the agreed blksize as an invariant rather than an assumption about the driver.

@@ -1,10 +1,10 @@
 //! pqtftp: a TFTP client (RFC 1350, RFC 1123, RFC 2347 to 2349) on the
 //! verified pqtftp-core.
 //!
-//!     pqtftp [-b BLKSIZE] [-t TIMEOUT] [-s] get HOST[:PORT] REMOTE [LOCAL]
+//!     pqtftp [-b BLKSIZE] [-t TIMEOUT] [-s] [-k SERVER_PK] get HOST[:PORT] REMOTE [LOCAL]
 //!     pqtftp [-b BLKSIZE] [-t TIMEOUT] [-s] put HOST[:PORT] LOCAL [REMOTE]
 
-use pqtftp_udp::{get, outcome_text, put, ClientOptions};
+use pqtftp_udp::{get, get_pq, outcome_text, put, ClientOptions};
 use pqtftp_core::machine::Outcome;
 use std::net::{SocketAddr, ToSocketAddrs};
 use std::path::Path;
@@ -12,11 +12,13 @@ use std::process::exit;
 
 fn usage() -> ! {
     eprintln!(
-        "usage: pqtftp [-b BLKSIZE] [-t TIMEOUT] [-s] get HOST[:PORT] REMOTE [LOCAL]\n       \
+        "usage: pqtftp [-b BLKSIZE] [-t TIMEOUT] [-s] [-k SERVER_PK] get HOST[:PORT] REMOTE [LOCAL]\n       \
          pqtftp [-b BLKSIZE] [-t TIMEOUT] [-s] put HOST[:PORT] LOCAL [REMOTE]\n\n  \
          -b  request this block size (RFC 2348; 8 to {})\n  \
          -t  request this retransmission timeout in seconds (RFC 2349; 1 to 255)\n  \
-         -s  request the transfer size (RFC 2349 tsize)",
+         -s  request the transfer size (RFC 2349 tsize)\n  \
+         -k  authenticate the server with this ML-KEM-768 public key, and refuse\n      \
+             any unauthenticated transfer (PQ-TFTP; reads only)",
         pqtftp_udp::BLKSIZE_MAX
     );
     exit(2)
@@ -44,6 +46,7 @@ fn server_addr(s: &str) -> SocketAddr {
 fn main() {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
     let mut opts = ClientOptions::default();
+    let mut server_pk: Option<Vec<u8>> = None;
     while let Some(a) = args.first().cloned() {
         match a.as_str() {
             "-b" | "-t" if args.len() >= 2 => {
@@ -53,6 +56,13 @@ fn main() {
                 } else {
                     opts.timeout = Some(v.parse().unwrap_or_else(|_| usage()));
                 }
+                args.drain(..2);
+            }
+            "-k" if args.len() >= 2 => {
+                server_pk = Some(std::fs::read(&args[1]).unwrap_or_else(|e| {
+                    eprintln!("pqtftp: {}: {e}", args[1]);
+                    exit(2)
+                }));
                 args.drain(..2);
             }
             "-s" => {
@@ -73,7 +83,14 @@ fn main() {
             let local = args.get(3).cloned().unwrap_or_else(|| {
                 Path::new(remote).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| usage())
             });
-            get(server, remote, Path::new(&local), opts)
+            match &server_pk {
+                Some(pk) => get_pq(server, remote, Path::new(&local), opts, pk),
+                None => get(server, remote, Path::new(&local), opts),
+            }
+        }
+        "put" if server_pk.is_some() => {
+            eprintln!("pqtftp: -k authenticates reads only");
+            exit(2)
         }
         "put" => {
             let local = &args[2];
