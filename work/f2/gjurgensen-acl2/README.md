@@ -50,6 +50,7 @@ which starts from a small theory and turns on FTY's fixing hooks.
 | `decode.lisp` | `decode`, the model of `pqt_decode`: a packet or a typed failure for every datagram, with the checks in D-F2-3's order |
 | `roundtrip.lisp` | Both round trips of PQT-REQ-107, and the ERROR finding below |
 | `criteria.lisp` | The F2 success criteria as theorems |
+| `rfc-divergences.lisp` | Theorems for the departures from the RFCs that the ICD does not state |
 | `library-extensions.lisp` | Lemmas about library functions, candidates for the ACL2 libraries |
 | `traces.lisp` | The F2 traces, read from their JSON files when the book is certified |
 | `run-traces.lisp` | The codec run on each trace, and the verdicts |
@@ -110,3 +111,11 @@ back under the most permissive limits.  That description admits ERROR 9,
 so D-F2-4 also disagrees with its own list of refusals.  Either the decoder
 should refuse codes above 8, or PQT-REQ-107 should exempt them.  This model
 follows the ICD as written.
+
+## Departures from the RFCs
+
+[`rfc-divergences.md`](rfc-divergences.md) compares the codec with the RFCs
+the ICD cites, and says which departures the ICD records.  Two are not
+stated against the RFC: the bound of 16 option pairs per request, and the
+refusal of an ACK or ERROR with extra octets.  `rfc-divergences.lisp`
+proves both.

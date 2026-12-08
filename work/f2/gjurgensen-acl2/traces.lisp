@@ -21,25 +21,6 @@
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 
-;; Library extensions
-
-(local
- (defrule byte-listp-when-unsigned-byte-listp-8
-   (implies (acl2::unsigned-byte-listp 8 x)
-            (byte-listp x))
-   :induct (len x)
-   :enable (byte-listp bytep acl2::unsigned-byte-listp (:induction len))))
-
-(local
- (defrule byte-listp-when-all-unsigned-byte-p-8
-   (implies (and (acl2::all-unsigned-byte-p 8 x)
-                 (true-listp x))
-            (byte-listp x))
-   :induct (len x)
-   :enable (byte-listp bytep acl2::all-unsigned-byte-p (:induction len))))
-
-;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
-
 (defxdoc corpus-traces
   :parents (f2-codec)
   :short "The corpus's F2 traces, read into ACL2."

@@ -9,6 +9,7 @@
 (include-book "decode")
 (include-book "roundtrip")
 (include-book "criteria")
+(include-book "rfc-divergences")
 
 ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 

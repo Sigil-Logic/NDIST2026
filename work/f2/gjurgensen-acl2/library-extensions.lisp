@@ -6,6 +6,9 @@
 
 (in-package "PQT")
 
+(include-book "kestrel/bv-lists/all-unsigned-byte-p" :dir :system)
+(include-book "kestrel/fty/byte-list" :dir :system)
+(include-book "std/typed-lists/unsigned-byte-listp" :dir :system)
 (include-book "std/util/defrule" :dir :system)
 
 (local (include-book "kestrel/lists-light/len" :dir :system))
@@ -37,3 +40,18 @@
                   (cons (nth n x) (nthcdr (+ 1 (nfix n)) x))))
   :induct (nthcdr n x)
   :enable (nthcdr nth nfix))
+
+;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+
+(defrule byte-listp-when-unsigned-byte-listp-8
+  (implies (acl2::unsigned-byte-listp 8 x)
+           (byte-listp x))
+  :induct (len x)
+  :enable (byte-listp bytep acl2::unsigned-byte-listp (:induction len)))
+
+(defrule byte-listp-when-all-unsigned-byte-p-8
+  (implies (and (acl2::all-unsigned-byte-p 8 x)
+                (true-listp x))
+           (byte-listp x))
+  :induct (len x)
+  :enable (byte-listp bytep acl2::all-unsigned-byte-p (:induction len)))
