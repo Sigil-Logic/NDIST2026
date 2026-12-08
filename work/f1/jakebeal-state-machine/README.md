@@ -137,9 +137,81 @@ Three things to notice:
   the server replies from a fresh port, its transfer identifier (TID).  From
   then on, the device accepts packets only from that TID.
 
+### How each side knows it is done
+
+There is no "goodbye" packet.  The signal is a **short block**: a Data whose
+payload is shorter than the agreed block size is the last one (PQT-REQ-205,
+[RFC 1350 §6](https://www.rfc-editor.org/rfc/rfc1350#section-6)).  Both sides
+can see it, because both know the agreed block size.
+
+- **The sender** knows the block it just sent was short.  When the ACK for
+  that block arrives, it is done: **completed**.
+- **The receiver** knows the Data it just received was short.  It stores the
+  block, sends the ACK, and then **dallies**: it waits a fixed time, ready to
+  resend that ACK.  When the dally timer expires, it is done: **completed**.
+
+Two details that are easy to get wrong:
+
+- "Short" means shorter than the **agreed** block size, which may not be 512,
+  and it is measured on the payload alone, not the datagram.
+- If the file is an exact multiple of the block size, the last full block is
+  not short, so the sender follows it with an **empty** Data block (payload
+  of 0 octets) to mark the end.
+
+### Figure 2: why the receiver dallies
+
+The receiver cannot know whether its last ACK arrived.  If it ended right
+away and that ACK were lost, the sender would resend the last Data to nobody.
+Dallying covers that case.
+
+```mermaid
+sequenceDiagram
+    participant D as Device (receiver)
+    participant S as Server (sender)
+
+    Note over S: Sent(2)
+    S->>D: Data 2 (short, so the last)
+    Note over D: Dallying(2)
+    D-xS: ACK 2 (lost in the network)
+    Note over S: Timer expires: still Sent(2)
+    S->>D: Data 2 again
+    Note over D: Still Dallying(2): resend ACK 2
+    D->>S: ACK 2
+    Note over S: Ended (completed)
+    Note over D: Dally timer expires<br/>Ended (completed)
+```
+
+### When the two sides disagree
+
+Dallying makes a mismatch rarer; it cannot remove it.  If every copy of the
+final ACK is lost until the receiver's dally ends, then:
+
+- the **receiver** ends **completed**: it holds every block and acknowledged
+  the last;
+- the **sender** keeps retransmitting the last Data, runs out of retries, and
+  ends **abandoned**.  It also sends Error 0, which nobody is listening for.
+
+Both are right from what each can see.  This is true of any protocol whose
+last message cannot itself be acknowledged; RFC 1350 §6 says that a sender
+that times out on the last block knows only that "the transfer may still
+have been completed successfully".  So the design never promises that the
+two sides agree, and no specification should state that they do
+(PQT-REQ-212, criterion PQT-SC-212.3).
+
+### The three outcomes
+
+Every transfer ends exactly once at each endpoint, with one of these
+(PQT-REQ-212):
+
+| Outcome | Meaning | How it happens |
+|---|---|---|
+| Completed | The file got through, as far as this side can tell | Sender: the ACK of the short block arrives.  Receiver: the dally ends, or an Error or a cancel arrives during the dally |
+| Aborted | Something stopped the transfer | An Error is received or sent: a malformed packet, a refused OACK, a ceiling exceeded, a storage or read failure, or a cancel by the application |
+| Abandoned | This side gave up waiting | Retransmissions ran out with no answer |
+
 The rest of this page describes one copy of the machine at a time.
 
-### Figure 2: the whole machine
+### Figure 3: the whole machine
 
 Every state inside **Active** also leaves on the abort set; one arrow stands
 for all of them, so the diagram does not need an arrow per state.
@@ -182,7 +254,7 @@ The top row (OACK sent, Fetching, Sent) is the **sender**; Receiving and
 Dallying are the **receiver**.  Requesting is the initiator's waiting room
 before it knows which TID the server answered from.
 
-### Figure 3: the sender
+### Figure 4: the sender
 
 ```mermaid
 stateDiagram-v2
@@ -202,7 +274,7 @@ stateDiagram-v2
     FETCH --> ENDED : source error(c) / Error c
 ```
 
-### Figure 4: the receiver
+### Figure 5: the receiver
 
 ```mermaid
 stateDiagram-v2
@@ -222,7 +294,7 @@ stateDiagram-v2
     DALLY --> ENDED : sink error(c) / Error c, done(aborted)
 ```
 
-### Figure 5: the TID check, in front of the machine
+### Figure 6: the TID check, in front of the machine
 
 Every datagram passes this check before the machine sees it (PQT-REQ-202).
 
@@ -309,7 +381,7 @@ the network.
 ### Leaving any active state
 
 These apply in every state except Dallying and Ended (the abort set in
-Figure 2, plus the retransmission timer).
+Figure 3, plus the retransmission timer).
 
 | Receiving | Actions | Enters | Why |
 |---|---|---|---|
@@ -420,7 +492,7 @@ other option takes its default.
   are the test of any specification or implementation built from this page;
   [`traces/README.md`](../../../pq-tftp/traces/README.md) explains how to read
   them.  Read one accept trace (F1-001, a two-block read) alongside Figures 1
-  and 4 first.
+  and 5 first.
 - The 12 reject traces are the classic mistakes this design rules out.  Among
   the six for the machine itself: resending on a duplicate ACK (F1-003),
   wrapping the block counter (F1-005), detecting the final block against 512
