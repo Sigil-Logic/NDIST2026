@@ -1,0 +1,1148 @@
+% f1_transfer.sal: the F1 transfer machine of PQ-TFTP as a SAL model.
+%
+% One endpoint's machine, as pq-tftp/icd/06-design.md D-F1-1 to D-F1-8
+% define it, with the TID check (PQT-AC-02), the initiator's start check and
+% OACK check (D-F1-6), and the responder's request decision (D-F1-4, D-F1-7).
+% Each row of D-F1-1's tables is one labeled transition of `endpoint`.
+%
+% The context is parametric in the protocol's numbers, so that one text
+% serves two instances:
+%   f1_transfer{3, 3, 7, 15, 2, 2, 1, 3, 2, 3}
+%       the GENERIC instance: every property below is checked on it, under
+%       an environment that may send any event at any step;
+%   f1_transfer{65535, 65535, 4294967295, 255, 255, 512, 8, 65464, 255, 16}
+%       the TRACE instance: the ICD's own numbers, driven by the trace
+%       checks that traces/gen_traces.py writes (traces/README in README.md).
+%
+% ABSTRACTIONS.  Each limits what a result here can claim; README.md and
+% RESULTS.md repeat them beside the verdicts.
+%   A1  Scaled numbers, generic instance only.  BMAX (block ceiling, 65535)
+%       is 3; BSDEF (default blksize, 512) is 2; the blksize option range
+%       BSMIN..BSOPT (8..65464) is 1..3; payload lengths and blksize values
+%       are 0..3 (LMAX); sizes, tsize, and octet counts are 0..7 (SMAX);
+%       timeout values run to TOMAX = 2 (255); retransmit_max is at most 2
+%       (RMAXB); option counts run to OPTMAX = 3 (16).  A generic proof holds
+%       for these values.  The trace instance uses the ICD's values.
+%   A2  No clock.  now_ms, SET_TIMER's milliseconds, and the RFC 6298
+%       estimator of D-F1-3 are not modeled.  A timer is armed or not, has a
+%       generation, and is a retransmission timer or the dally timer.
+%       PQT-SC-208.1 (intervals grow) and Karn's rule are outside the model.
+%   A3  No octets.  A packet is an opcode, a block, a payload length, and an
+%       ERROR code.  Strings (filename, mode, option names and values) reach
+%       the model only as the lexical facts in the records Rq, Rd, and Oa,
+%       which the trace translator computes by the rules in README.md.  The
+%       PQ values pqsid and pqnonce are reduced to whether they are present,
+%       well formed, and equal to what was sent.
+%   A4  Endpoints are six names: server (port 69), server_tid, and
+%       server_tid2 share one host; device, device2, and intruder are hosts
+%       of their own.  `nobody` means no peer is bound; nothing is sent
+%       from it.
+%   A5  Codes 0..8 are exact; 9 stands for every code above 8.
+%   A6  The environment may send any event at any step, except that a DATA
+%       packet's payload is at most the agreed blksize (the decoder's limit,
+%       PQT-REQ-232).  This covers loss, duplication, reordering, delay, and
+%       injection (ASSUMPTIONS.md A-10).
+%   A7  The configuration's timing fields are valid (D-F1-3's start check);
+%       they are not modeled.  The build's blksize ceiling and timeout range
+%       lie in their RFC ranges (04-product-line.md, PQT-PAR-01, PQT-PAR-02).
+%   A8  Generations count to GMAX.  Lemma L001 proves the generic instance
+%       never reaches it, so the bound removes no behavior there.
+%   A9  A responder takes its direction from the request's opcode.
+%   A10 A START or REQUEST given to a live machine returns E_STATE.  The
+%       ICD has no such step; no trace makes one.
+%   A11 Numbers above a type's top are mapped to the top by the translator
+%       (65535 for blksize values, 256 for timeout values).  Every
+%       comparison the ICD makes has its threshold below the top, so the
+%       mapping preserves each one.
+%   A12 One endpoint.  No property here is about two endpoints together.
+%   A13 Time is the machine's steps.  In each state the machine holds its
+%       state and the event it is about to take; the step's actions are in
+%       `out` in the next state.  In the generic instance the build is chosen
+%       afresh at each step.  The machine reads it only in IDLE, before any
+%       step has changed its state, so no behavior is added.
+%
+% ASSUMPTIONS relied on (pq-tftp/ASSUMPTIONS.md): A-10, which A6 models;
+% A-11, which the SINK_ERROR rows of D-F1-1 rest on.  Missing from
+% ASSUMPTIONS.md: (M1) the decoder bounds a DATA payload by the agreed
+% blksize, so F1 never sees a longer one (stated as a requirement on the
+% composition by PQT-REQ-232, assumed here of F1's input); (M2) the driver
+% runs pqt_tid_check before every datagram step, as the endpoint subject
+% does, so F1 sees only datagrams the check classified PEER or FIRST.
+
+f1_transfer{BMAX: NATURAL, LMAX: NATURAL, SMAX: NATURAL, GMAX: NATURAL,
+            RMAXB: NATURAL, BSDEF: NATURAL, BSMIN: NATURAL, BSOPT: NATURAL,
+            TOMAX: NATURAL, OPTMAX: NATURAL}: CONTEXT =
+BEGIN
+
+  % ------------------------------------------------------------------
+  % Types
+  % ------------------------------------------------------------------
+
+  Block: TYPE = [0..BMAX];            % block numbers; BMAX is the ceiling
+  Len:   TYPE = [0..LMAX];            % payload lengths and blksize values
+  Size:  TYPE = [0..SMAX];            % tsize, file sizes, octets so far
+  Gen:   TYPE = [0..GMAX];            % timer generations
+  Rcnt:  TYPE = [0..RMAXB];           % retransmissions of one packet
+  Code:  TYPE = [0..9];               % A5
+  Secs:  TYPE = [0..TOMAX + 1];       % timeout values (A11)
+  Nopt:  TYPE = [0..OPTMAX + 1];      % option counts; OPTMAX+1 = too many
+
+  Role:    TYPE = {initiator, responder};
+  Dir:     TYPE = {rd, wr};
+  Ep:      TYPE = {device, server, server_tid, server_tid2, device2, intruder, nobody};
+  Op:      TYPE = {rrq, wrq, data, ack, error, oack, other};
+  EvKind:  TYPE = {e_none, e_start, e_request, e_packet, e_malformed, e_timer,
+                   e_data_ready, e_source_error, e_sink_error, e_cancel};
+  Phase:   TYPE = {idle, req, oack_sent, fetch, sent, recv, dally, ended, refused};
+  Status:  TYPE = {st_ok, st_e_state, st_e_invalid};
+  Outcome: TYPE = {completed, aborted, abandoned};
+  TKind:   TYPE = {t_rto, t_dally};
+  % The defects the mutants carry (SL-SAL-M001 to M007); m_none is correct.
+  Mut:     TYPE = {m_none, m_apprentice, m_no_dally, m_const_bs,
+                   m_foreign_to_peer, m_foreign_abort, m_exhaust_aborted, m_wrap};
+
+  % pqt_xfer_config, without its timing fields (A2, A7).
+  Cfg: TYPE = [# role: Role, dir: Dir, pqreq: BOOLEAN, rmax: Rcnt,
+                 bsmax: Len, tsmax: Size #];
+
+  % The build's features and parameters (pqt_build_params).
+  Bld: TYPE = [# f_bs: BOOLEAN, f_ts: BOOLEAN, f_to: BOOLEAN, f_pq: BOOLEAN,
+                 f_pqreq: BOOLEAN, f_wr: BOOLEAN, maxopt: Nopt,
+                 bsmax: Len, tsmax: Size, tmin: Secs, tmax: Secs #];
+
+  % pqt_agreed: values, and which options were accepted.
+  Agr: TYPE = [# bs: Len, tos: Secs, tsk: BOOLEAN, ts: Size, pq: BOOLEAN,
+                 a_bs: BOOLEAN, a_to: BOOLEAN, a_ts: BOOLEAN, a_pq: BOOLEAN #];
+
+  % The initiator's request, as lexical facts (A3).  _n: named; _c: a
+  % canonical decimal (a decimal without a leading zero).
+  Rq: TYPE = [# wrq: BOOLEAN, enc: BOOLEAN, octet: BOOLEAN, unknown: BOOLEAN,
+                nopts: Nopt,
+                bs_n: BOOLEAN, bs_c: BOOLEAN, bs: Len,
+                to_n: BOOLEAN, to_c: BOOLEAN, tov: Secs,
+                ts_n: BOOLEAN, ts_c: BOOLEAN, ts: Size,
+                sid_n: BOOLEAN, nonce_n: BOOLEAN, pq_forms: BOOLEAN #];
+
+  % What the initiator keeps of its request, for the OACK check.
+  Rqs: TYPE = [# bs_n: BOOLEAN, bs: Len, to_n: BOOLEAN, ts_n: BOOLEAN,
+                 sid_n: BOOLEAN, nonce_n: BOOLEAN #];
+
+  % A request at port 69 with its facts (pqt_request_facts), as lexical
+  % facts.  _d: a decimal; _lz: written with a leading zero.
+  Rd: TYPE = [# is_req: BOOLEAN, wrq: BOOLEAN, octet: BOOLEAN,
+                fexists: BOOLEAN, permitted: BOOLEAN, prot: BOOLEAN,
+                session: BOOLEAN, fsize: Size, space: Size,
+                bs_n: BOOLEAN, bs_d: BOOLEAN, bs: Len,
+                to_n: BOOLEAN, to_d: BOOLEAN, to_lz: BOOLEAN, tov: Secs,
+                ts_n: BOOLEAN, ts_d: BOOLEAN, ts_lz: BOOLEAN, ts: Size,
+                pq_ok: BOOLEAN #];
+
+  % An OACK, as lexical facts about it and the request it answers.
+  % _same: octet for octet the value the request sent.
+  Oa: TYPE = [# bs_n: BOOLEAN, bs_d: BOOLEAN, bs: Len,
+                to_n: BOOLEAN, to_same: BOOLEAN, tov: Secs,
+                ts_n: BOOLEAN, ts_d: BOOLEAN, ts_same: BOOLEAN, ts: Size,
+                sid_n: BOOLEAN, sid_same: BOOLEAN,
+                nonce_n: BOOLEAN, nonce_same: BOOLEAN, other_n: BOOLEAN #];
+
+  % One event: the fields each kind uses (README "Subjects", endpoint).
+  Ev: TYPE = [# kind: EvKind, src: Ep, op: Op, blk: Block, len: Len,
+                code: Code, tgen: Gen, rq: Rq, rd: Rd, oa: Oa #];
+
+  % The last packet sent, which a timeout resends.
+  Pkt: TYPE = [# op: Op, blk: Block, len: Len #];
+
+  % One step's action list.  Each action kind occurs at most once per step,
+  % and every row of D-F1-1 lists its actions in the order BIND_PEER,
+  % NEGOTIATED, DELIVER, SEND, SET_TIMER, CANCEL_TIMER, REQUEST_DATA, DONE,
+  % so a record of optional actions is the list.
+  SendA: TYPE = [# on: BOOLEAN, dst: Ep, op: Op, blk: Block, len: Len, code: Code #];
+  TmrA:  TYPE = [# on: BOOLEAN, kind: TKind, gen: Gen #];
+  DoneA: TYPE = [# on: BOOLEAN, outcome: Outcome, code: Code #];
+  Out: TYPE = [# st: Status, bind: BOOLEAN, bind_to: Ep, neg: BOOLEAN,
+                 dlv: BOOLEAN, dlv_blk: Block, dlv_len: Len,
+                 snd: SendA, tmr: TmrA, cxl: BOOLEAN,
+                 rqd: BOOLEAN, rqd_blk: Block, done: DoneA #];
+
+  % ------------------------------------------------------------------
+  % Constants and action lists
+  % ------------------------------------------------------------------
+
+  AG_DEFAULT: Agr = (# bs := BSDEF, tos := 0, tsk := FALSE, ts := 0, pq := FALSE,
+                       a_bs := FALSE, a_to := FALSE, a_ts := FALSE, a_pq := FALSE #);
+  RQ_NONE: Rq = (# wrq := FALSE, enc := FALSE, octet := FALSE, unknown := FALSE,
+                   nopts := 0, bs_n := FALSE, bs_c := FALSE, bs := 0,
+                   to_n := FALSE, to_c := FALSE, tov := 0,
+                   ts_n := FALSE, ts_c := FALSE, ts := 0,
+                   sid_n := FALSE, nonce_n := FALSE, pq_forms := FALSE #);
+  NOPKT: Pkt = (# op := other, blk := 0, len := 0 #);
+  RQS_NONE: Rqs = (# bs_n := FALSE, bs := 0, to_n := FALSE, ts_n := FALSE,
+                     sid_n := FALSE, nonce_n := FALSE #);
+  rqs(r: Rq): Rqs = (# bs_n := r.bs_n, bs := r.bs, to_n := r.to_n, ts_n := r.ts_n,
+                       sid_n := r.sid_n, nonce_n := r.nonce_n #);
+  RD_NONE: Rd = (# is_req := FALSE, wrq := FALSE, octet := FALSE, fexists := FALSE,
+                   permitted := FALSE, prot := FALSE, session := FALSE, fsize := 0, space := 0,
+                   bs_n := FALSE, bs_d := FALSE, bs := 0,
+                   to_n := FALSE, to_d := FALSE, to_lz := FALSE, tov := 0,
+                   ts_n := FALSE, ts_d := FALSE, ts_lz := FALSE, ts := 0, pq_ok := FALSE #);
+  OA_NONE: Oa = (# bs_n := FALSE, bs_d := FALSE, bs := 0, to_n := FALSE, to_same := FALSE, tov := 0,
+                   ts_n := FALSE, ts_d := FALSE, ts_same := FALSE, ts := 0,
+                   sid_n := FALSE, sid_same := FALSE, nonce_n := FALSE, nonce_same := FALSE,
+                   other_n := FALSE #);
+  % No event: the model's idle step, which the C API does not have.
+  NOEV: Ev = (# kind := e_none, src := nobody, op := other, blk := 0, len := 0, code := 0,
+                tgen := 0, rq := RQ_NONE, rd := RD_NONE, oa := OA_NONE #);
+
+  NOSEND: SendA = (# on := FALSE, dst := nobody, op := other, blk := 0, len := 0, code := 0 #);
+  NOTMR:  TmrA  = (# on := FALSE, kind := t_rto, gen := 0 #);
+  NODONE: DoneA = (# on := FALSE, outcome := completed, code := 0 #);
+  A_NONE: Out = (# st := st_ok, bind := FALSE, bind_to := nobody, neg := FALSE,
+                   dlv := FALSE, dlv_blk := 0, dlv_len := 0,
+                   snd := NOSEND, tmr := NOTMR, cxl := FALSE,
+                   rqd := FALSE, rqd_blk := 0, done := NODONE #);
+  A_ESTATE: Out = A_NONE WITH .st := st_e_state;
+  A_EINVAL: Out = A_NONE WITH .st := st_e_invalid;
+
+  mksnd(t: Ep, o: Op, b: Block, l: Len, c: Code): SendA =
+    (# on := TRUE, dst := t, op := o, blk := b, len := l, code := c #);
+  % SEND
+  a_send(s: SendA): Out = A_NONE WITH .snd := s;
+  % SEND, SET_TIMER
+  a_send_tmr(s: SendA, k: TKind, g: Gen): Out =
+    a_send(s) WITH .tmr := (# on := TRUE, kind := k, gen := g #);
+  % CANCEL_TIMER, DONE
+  a_end(o: Outcome, c: Code): Out =
+    (A_NONE WITH .cxl := TRUE) WITH .done := (# on := TRUE, outcome := o, code := c #);
+  % SEND(ERROR c), CANCEL_TIMER, DONE
+  a_err_end(t: Ep, o: Outcome, c: Code): Out = a_end(o, c) WITH .snd := mksnd(t, error, 0, 0, c);
+  % REQUEST_DATA
+  a_rqd(b: Block): Out = (A_NONE WITH .rqd := TRUE) WITH .rqd_blk := b;
+  % CANCEL_TIMER, REQUEST_DATA
+  a_cxl_rqd(b: Block): Out = a_rqd(b) WITH .cxl := TRUE;
+  % DELIVER, SEND(ACK), SET_TIMER
+  a_dlv(b: Block, l: Len, s: SendA, k: TKind, g: Gen): Out =
+    ((a_send_tmr(s, k, g) WITH .dlv := TRUE) WITH .dlv_blk := b) WITH .dlv_len := l;
+  % BIND_PEER prefixed
+  bound(o: Out, t: Ep): Out = (o WITH .bind := TRUE) WITH .bind_to := t;
+  % NEGOTIATED prefixed
+  negd(o: Out): Out = o WITH .neg := TRUE;
+
+  % ------------------------------------------------------------------
+  % Functions of the design
+  % ------------------------------------------------------------------
+
+  gnext(g: Gen): Gen = IF g < GMAX THEN g + 1 ELSE g ENDIF;   % A8
+  mn(a: Len, b: Len): Len = IF a < b THEN a ELSE b ENDIF;
+  live(p: Phase): BOOLEAN =
+    p = req OR p = oack_sent OR p = fetch OR p = sent OR p = recv OR p = dally;
+  srv_host(e: Ep): BOOLEAN = e = server OR e = server_tid OR e = server_tid2;   % A4
+
+  % The TID check (PQT-AC-02).  Unbound, in REQ: FIRST from the server's
+  % host, whatever its port, else FOREIGN.  Bound: PEER or FOREIGN.
+  foreign(peer: Ep, e: Ev): BOOLEAN =
+    IF peer = nobody THEN NOT srv_host(e.src) ELSE e.src /= peer ENDIF;
+  dgram(e: Ev): BOOLEAN = e.kind = e_packet OR e.kind = e_malformed;
+  pkt(e: Ev, o: Op): BOOLEAN = e.kind = e_packet AND e.op = o;
+
+  % final(n): the payload is shorter than the agreed blksize (PQT-REQ-205).
+  % The m_const_bs mutant compares with the default instead.
+  fin(m: Mut, l: Len, bs: Len): BOOLEAN =
+    l < (IF m = m_const_bs THEN BSDEF ELSE bs ENDIF);
+
+  % D-F1-8: the block ceiling and the size ceiling.
+  beyond(n: Block, l: Len, bs: Len, so: Size, tsmax: Size): BOOLEAN =
+    (n = BMAX AND l = bs) OR so + l > tsmax;
+
+  % D-F1-6: the initiator's domain.
+  in_domain(c: Cfg, r: Rq): BOOLEAN =
+        c.role = initiator AND (r.wrq <=> c.dir = wr)                     % 1
+    AND r.enc                                                             % 2
+    AND r.octet                                                           % 3
+    AND NOT r.unknown                                                     % 4
+    AND (r.bs_n => r.bs_c AND BSMIN <= r.bs AND r.bs <= c.bsmax)          % 5
+    AND (r.to_n => r.to_c AND 1 <= r.tov AND r.tov <= TOMAX)              % 6
+    AND (r.ts_n => r.ts_c AND (IF r.wrq THEN r.ts <= c.tsmax ELSE r.ts = 0 ENDIF))  % 7
+    AND (r.sid_n <=> r.nonce_n) AND (r.sid_n => r.pq_forms)               % 8
+    AND (c.pqreq => r.sid_n);
+
+  % D-F1-6: the build conditions, applied by pqt_xfer_start_initiator.
+  build_ok(c: Cfg, b: Bld, r: Rq): BOOLEAN =
+        r.nopts <= b.maxopt
+    AND (r.bs_n => b.f_bs) AND (r.to_n => b.f_to) AND (r.ts_n => b.f_ts)
+    AND ((r.sid_n OR r.nonce_n) => b.f_pq) AND (r.wrq => b.f_wr)
+    AND (c.pqreq <=> b.f_pqreq);
+
+  % D-F1-6: what `agreed` becomes when an OACK is accepted.
+  oack_bs(o: Oa): Len = IF o.bs_n THEN o.bs ELSE BSDEF ENDIF;
+  oack_ag(o: Oa): Agr =
+    (# bs := oack_bs(o),
+       tos := IF o.to_n THEN o.tov ELSE 0 ENDIF,
+       tsk := o.ts_n, ts := IF o.ts_n THEN o.ts ELSE 0 ENDIF,
+       pq := o.sid_n AND o.nonce_n,
+       a_bs := o.bs_n, a_to := o.to_n, a_ts := o.ts_n, a_pq := o.sid_n AND o.nonce_n #);
+
+  % D-F1-6: the OACK check's conditions, for a request in the domain.
+  oack_ok(c: Cfg, r: Rqs, o: Oa): BOOLEAN =
+        NOT ((o.bs_n AND NOT r.bs_n) OR (o.to_n AND NOT r.to_n)
+             OR (o.ts_n AND NOT r.ts_n) OR (o.sid_n AND NOT r.sid_n)
+             OR (o.nonce_n AND NOT r.nonce_n) OR o.other_n)
+    AND (o.bs_n => o.bs_d AND BSMIN <= o.bs AND o.bs <= r.bs)
+    AND (o.to_n => o.to_same)
+    AND (o.ts_n => o.ts_d AND
+           (IF c.dir = rd
+            THEN o.ts <= c.tsmax AND o.ts + 1 <= BMAX * oack_bs(o)
+            ELSE o.ts_same ENDIF))
+    AND (o.sid_n => o.sid_same) AND (o.nonce_n => o.nonce_same)
+    AND (o.sid_n <=> o.nonce_n)
+    AND (c.pqreq => o.sid_n AND o.nonce_n);
+
+  % pqt_oack_check as a function subject: the domain, then the conditions.
+  oack_check(c: Cfg, r: Rq, o: Oa): BOOLEAN = in_domain(c, r) AND oack_ok(c, rqs(r), o);
+
+  % D-F1-7: which options the responder accepts, and the agreed values.
+  acc_bs(b: Bld, d: Rd): BOOLEAN = b.f_bs AND d.bs_n AND d.bs_d AND BSMIN <= d.bs AND d.bs <= BSOPT;
+  acc_to(b: Bld, d: Rd): BOOLEAN = b.f_to AND d.to_n AND d.to_d AND NOT d.to_lz
+                                   AND b.tmin <= d.tov AND d.tov <= b.tmax;
+  acc_ts(b: Bld, d: Rd): BOOLEAN = b.f_ts AND d.ts_n AND d.ts_d
+                                   AND (IF d.wrq THEN NOT d.ts_lz ELSE d.ts = 0 ENDIF);
+  acc_pq(b: Bld, d: Rd): BOOLEAN = b.f_pq AND d.pq_ok AND d.session;
+  dec_bs(b: Bld, d: Rd): Len = IF acc_bs(b, d) THEN mn(d.bs, b.bsmax) ELSE BSDEF ENDIF;
+  dec_ag(b: Bld, d: Rd): Agr =
+    (# bs := dec_bs(b, d),
+       tos := IF acc_to(b, d) THEN d.tov ELSE 0 ENDIF,
+       tsk := acc_ts(b, d),
+       ts := IF acc_ts(b, d) THEN (IF d.wrq THEN d.ts ELSE d.fsize ENDIF) ELSE 0 ENDIF,
+       pq := acc_pq(b, d),
+       a_bs := acc_bs(b, d), a_to := acc_to(b, d), a_ts := acc_ts(b, d), a_pq := acc_pq(b, d) #);
+
+  % D-F1-4: the request decision.  `st` is st_e_invalid for a packet that
+  % is no request (check 1); `proceed` with `oack` and `ag`, or a refusal
+  % with `code`.
+  Dec: TYPE = [# st: Status, proceed: BOOLEAN, code: Code, oack: BOOLEAN, ag: Agr #];
+  refuse(c: Code): Dec = (# st := st_ok, proceed := FALSE, code := c, oack := FALSE, ag := AG_DEFAULT #);
+  decide(b: Bld, d: Rd): Dec =
+    IF NOT d.is_req THEN (# st := st_e_invalid, proceed := FALSE, code := 0, oack := FALSE, ag := AG_DEFAULT #)
+    ELSIF d.wrq AND NOT b.f_wr THEN refuse(4)                                    % 2
+    ELSIF NOT d.octet THEN refuse(4)                                             % 3
+    ELSIF d.prot AND NOT (b.f_pq AND d.pq_ok AND d.session) THEN refuse(2)  % 4
+    ELSIF NOT d.permitted THEN refuse(2)                                         % 5
+    ELSIF NOT d.wrq AND NOT d.fexists THEN refuse(1)                              % 6
+    ELSIF d.wrq AND d.fexists THEN refuse(6)                                      % 6
+    ELSIF d.wrq AND acc_ts(b, d) AND (d.ts > b.tsmax OR d.ts > d.space) THEN refuse(3)  % 7
+    ELSIF NOT d.wrq AND (d.fsize > b.tsmax OR d.fsize + 1 > BMAX * dec_bs(b, d))
+      THEN refuse(3)                                                             % 8
+    ELSE (# st := st_ok, proceed := TRUE, code := 0,
+            oack := acc_bs(b, d) OR acc_to(b, d) OR acc_ts(b, d) OR acc_pq(b, d),
+            ag := dec_ag(b, d) #)
+    ENDIF;
+
+  % ------------------------------------------------------------------
+  % The machine
+  % ------------------------------------------------------------------
+
+  % `gap` is set only by ELSE: a (state, event) pair no row of the design
+  % names.  P001 proves it never happens in the correct machine.
+  endpoint[mut: Mut]: MODULE =
+  BEGIN
+    INPUT  ev: Ev, cfg: Cfg, bld: Bld
+    OUTPUT phase: Phase, n: Block, peer: Ep, armed: BOOLEAN, gen: Gen,
+           rcount: Rcnt, lp: Pkt, slen: Len, sofar: Size, ag: Agr, rq: Rqs,
+           out: Out, gap: BOOLEAN
+    INITIALIZATION
+      phase = idle; n = 0; peer = nobody; armed = FALSE; gen = 0; rcount = 0;
+      lp = NOPKT; slen = 0; sofar = 0; ag = AG_DEFAULT; rq = RQS_NONE;
+      out = A_NONE; gap = FALSE
+    TRANSITION
+    [
+      % ---- Steps that reach no live machine ----
+      no_event:
+        ev.kind = e_none --> out' = A_NONE
+      []
+      after_end:   % D-F1-2: in ENDED every call returns E_STATE, TID check included
+        (phase = ended OR phase = refused) AND ev.kind /= e_none --> out' = A_ESTATE
+      []
+      idle_other:  % no machine yet: nothing but a start can be stepped
+        phase = idle AND ev.kind /= e_none AND ev.kind /= e_start AND ev.kind /= e_request
+        --> out' = A_ESTATE
+      []
+      live_restart:   % A10
+        live(phase) AND (ev.kind = e_start OR ev.kind = e_request) --> out' = A_ESTATE
+      []
+
+      % ---- Starting (D-F1-1 "Starting"; D-F1-6) ----
+      start_refused:   % PQT-SC-235.2, PQT-SC-237.3: no action, not started
+        phase = idle AND ev.kind = e_start
+        AND NOT (cfg.role = initiator AND in_domain(cfg, ev.rq) AND build_ok(cfg, bld, ev.rq))
+        --> out' = A_EINVAL
+      []
+      start_initiator:   % SEND(request), SET_TIMER(rto) -> REQ
+        phase = idle AND ev.kind = e_start
+        AND cfg.role = initiator AND in_domain(cfg, ev.rq) AND build_ok(cfg, bld, ev.rq)
+        --> phase' = req; peer' = nobody; rq' = rqs(ev.rq);
+            lp' = (# op := IF ev.rq.wrq THEN wrq ELSE rrq ENDIF, blk := 0, len := 0 #);
+            armed' = TRUE; gen' = gnext(gen); rcount' = 0;
+            out' = a_send_tmr(mksnd(server, IF ev.rq.wrq THEN wrq ELSE rrq ENDIF, 0, 0, 0),
+                              t_rto, gnext(gen))
+      []
+      request_not_responder:
+        phase = idle AND ev.kind = e_request AND cfg.role = initiator --> out' = A_EINVAL
+      []
+      request_not_request:   % D-F1-4 check 1
+        phase = idle AND ev.kind = e_request AND cfg.role = responder
+        AND decide(bld, ev.rd).st /= st_ok --> out' = A_EINVAL
+      []
+      request_refused:   % REFUSE: SEND(ERROR) to the request's source; no machine
+        phase = idle AND ev.kind = e_request AND cfg.role = responder
+        AND decide(bld, ev.rd).st = st_ok AND NOT decide(bld, ev.rd).proceed
+        --> phase' = refused;
+            out' = a_send(mksnd(ev.src, error, 0, 0, decide(bld, ev.rd).code))
+      []
+      start_read_oack:   % SEND(OACK), SET_TIMER(rto) -> OACK_SENT
+        phase = idle AND ev.kind = e_request AND cfg.role = responder
+        AND decide(bld, ev.rd).st = st_ok AND decide(bld, ev.rd).proceed
+        AND NOT ev.rd.wrq AND decide(bld, ev.rd).oack
+        --> phase' = oack_sent; peer' = ev.src; ag' = decide(bld, ev.rd).ag;
+            lp' = (# op := oack, blk := 0, len := 0 #);
+            armed' = TRUE; gen' = gnext(gen); rcount' = 0;
+            out' = a_send_tmr(mksnd(ev.src, oack, 0, 0, 0), t_rto, gnext(gen))
+      []
+      start_read:   % REQUEST_DATA(1) -> FETCH(1)
+        phase = idle AND ev.kind = e_request AND cfg.role = responder
+        AND decide(bld, ev.rd).st = st_ok AND decide(bld, ev.rd).proceed
+        AND NOT ev.rd.wrq AND NOT decide(bld, ev.rd).oack
+        --> phase' = fetch; n' = 1; peer' = ev.src; ag' = decide(bld, ev.rd).ag;
+            out' = a_rqd(1)
+      []
+      start_write_oack:   % SEND(OACK), SET_TIMER(rto) -> RECV(1)
+        phase = idle AND ev.kind = e_request AND cfg.role = responder
+        AND decide(bld, ev.rd).st = st_ok AND decide(bld, ev.rd).proceed
+        AND ev.rd.wrq AND decide(bld, ev.rd).oack
+        --> phase' = recv; n' = 1; peer' = ev.src; ag' = decide(bld, ev.rd).ag;
+            lp' = (# op := oack, blk := 0, len := 0 #);
+            armed' = TRUE; gen' = gnext(gen); rcount' = 0;
+            out' = a_send_tmr(mksnd(ev.src, oack, 0, 0, 0), t_rto, gnext(gen))
+      []
+      start_write:   % SEND(ACK 0), SET_TIMER(rto) -> RECV(1)
+        phase = idle AND ev.kind = e_request AND cfg.role = responder
+        AND decide(bld, ev.rd).st = st_ok AND decide(bld, ev.rd).proceed
+        AND ev.rd.wrq AND NOT decide(bld, ev.rd).oack
+        --> phase' = recv; n' = 1; peer' = ev.src; ag' = decide(bld, ev.rd).ag;
+            lp' = (# op := ack, blk := 0, len := 0 #);
+            armed' = TRUE; gen' = gnext(gen); rcount' = 0;
+            out' = a_send_tmr(mksnd(ev.src, ack, 0, 0, 0), t_rto, gnext(gen))
+      []
+
+      % ---- The TID check (PQT-REQ-202) ----
+      tid_foreign:   % ERROR 5 to the datagram's source; the machine is not called
+        live(phase) AND dgram(ev) AND foreign(peer, ev)
+        AND mut /= m_foreign_to_peer AND mut /= m_foreign_abort
+        --> out' = a_send(mksnd(ev.src, error, 0, 0, 5))
+      []
+      tid_foreign_to_peer:   % SL-SAL-M004's defect
+        live(phase) AND dgram(ev) AND foreign(peer, ev) AND mut = m_foreign_to_peer
+        --> out' = a_send(mksnd(peer, error, 0, 0, 5))
+      []
+      tid_foreign_abort:   % SL-SAL-M005's defect
+        live(phase) AND dgram(ev) AND foreign(peer, ev) AND mut = m_foreign_abort
+        --> phase' = ended; armed' = FALSE; out' = a_err_end(ev.src, aborted, 5)
+      []
+
+      % ---- REQ: the initiator's first reply (D-F1-1) ----
+      req_malformed:   % from the server's address before binding: ignored
+        phase = req AND ev.kind = e_malformed AND NOT foreign(peer, ev) --> out' = A_NONE
+      []
+      req_error:   % BIND_PEER, CANCEL_TIMER, DONE(aborted, code)
+        phase = req AND pkt(ev, error) AND NOT foreign(peer, ev)
+        --> phase' = ended; peer' = ev.src; armed' = FALSE;
+            out' = bound(a_end(aborted, ev.code), ev.src)
+      []
+      req_oack_read:   % BIND_PEER, NEGOTIATED, SEND(ACK 0), SET_TIMER -> RECV(1)
+        phase = req AND pkt(ev, oack) AND NOT foreign(peer, ev)
+        AND oack_ok(cfg, rq, ev.oa) AND cfg.dir = rd
+        --> phase' = recv; n' = 1; peer' = ev.src; ag' = oack_ag(ev.oa);
+            lp' = (# op := ack, blk := 0, len := 0 #);
+            armed' = TRUE; gen' = gnext(gen); rcount' = 0;
+            out' = negd(bound(a_send_tmr(mksnd(ev.src, ack, 0, 0, 0), t_rto, gnext(gen)), ev.src))
+      []
+      req_oack_write:   % BIND_PEER, NEGOTIATED, CANCEL_TIMER, REQUEST_DATA(1) -> FETCH(1)
+        phase = req AND pkt(ev, oack) AND NOT foreign(peer, ev)
+        AND oack_ok(cfg, rq, ev.oa) AND cfg.dir = wr
+        --> phase' = fetch; n' = 1; peer' = ev.src; ag' = oack_ag(ev.oa); armed' = FALSE;
+            out' = negd(bound(a_cxl_rqd(1), ev.src))
+      []
+      req_oack_refused:   % BIND_PEER, SEND(ERROR 8), CANCEL_TIMER, DONE(aborted, 8)
+        phase = req AND pkt(ev, oack) AND NOT foreign(peer, ev)
+        AND NOT oack_ok(cfg, rq, ev.oa)
+        --> phase' = ended; peer' = ev.src; armed' = FALSE;
+            out' = bound(a_err_end(ev.src, aborted, 8), ev.src)
+      []
+      req_downgrade:   % DATA 1 or ACK 0 with pq_required: ERROR 8 (PQT-REQ-309)
+        phase = req AND NOT foreign(peer, ev) AND cfg.pqreq
+        AND ((cfg.dir = rd AND pkt(ev, data) AND ev.blk = 1)
+             OR (cfg.dir = wr AND pkt(ev, ack) AND ev.blk = 0))
+        --> phase' = ended; peer' = ev.src; armed' = FALSE;
+            out' = bound(a_err_end(ev.src, aborted, 8), ev.src)
+      []
+      req_data1_ceiling:   % DATA 1 as first reply, then as RECV(1): beyond a ceiling
+        phase = req AND NOT foreign(peer, ev) AND NOT cfg.pqreq AND cfg.dir = rd
+        AND pkt(ev, data) AND ev.blk = 1
+        AND beyond(1, ev.len, BSDEF, 0, cfg.tsmax)
+        --> phase' = ended; peer' = ev.src; ag' = AG_DEFAULT; armed' = FALSE;
+            out' = negd(bound(a_err_end(ev.src, aborted, 3), ev.src))
+      []
+      req_data1_final:   % ... final: DELIVER, SEND(ACK 1), SET_TIMER(dally) -> DALLY(1)
+        phase = req AND NOT foreign(peer, ev) AND NOT cfg.pqreq AND cfg.dir = rd
+        AND pkt(ev, data) AND ev.blk = 1
+        AND NOT beyond(1, ev.len, BSDEF, 0, cfg.tsmax) AND fin(mut, ev.len, BSDEF)
+        AND mut /= m_no_dally
+        --> phase' = dally; n' = 1; peer' = ev.src; ag' = AG_DEFAULT; sofar' = ev.len;
+            lp' = (# op := ack, blk := 1, len := 0 #);
+            armed' = TRUE; gen' = gnext(gen); rcount' = 0;
+            out' = negd(bound(a_dlv(1, ev.len, mksnd(ev.src, ack, 1, 0, 0), t_dally, gnext(gen)), ev.src))
+      []
+      req_data1_final_no_dally:   % SL-SAL-M002's defect, on the first reply
+        phase = req AND NOT foreign(peer, ev) AND NOT cfg.pqreq AND cfg.dir = rd
+        AND pkt(ev, data) AND ev.blk = 1
+        AND NOT beyond(1, ev.len, BSDEF, 0, cfg.tsmax) AND fin(mut, ev.len, BSDEF)
+        AND mut = m_no_dally
+        --> phase' = ended; n' = 1; peer' = ev.src; ag' = AG_DEFAULT; sofar' = ev.len;
+            armed' = FALSE;
+            out' = negd(bound((((a_end(completed, 0) WITH .snd := mksnd(ev.src, ack, 1, 0, 0))
+                                WITH .dlv := TRUE) WITH .dlv_blk := 1) WITH .dlv_len := ev.len, ev.src))
+      []
+      req_data1_more:   % ... not final: DELIVER, SEND(ACK 1), SET_TIMER(rto) -> RECV(2)
+        phase = req AND NOT foreign(peer, ev) AND NOT cfg.pqreq AND cfg.dir = rd
+        AND pkt(ev, data) AND ev.blk = 1
+        AND NOT beyond(1, ev.len, BSDEF, 0, cfg.tsmax) AND NOT fin(mut, ev.len, BSDEF)
+        AND 1 < BMAX
+        --> phase' = recv; n' = 2; peer' = ev.src; ag' = AG_DEFAULT; sofar' = ev.len;
+            lp' = (# op := ack, blk := 1, len := 0 #);
+            armed' = TRUE; gen' = gnext(gen); rcount' = 0;
+            out' = negd(bound(a_dlv(1, ev.len, mksnd(ev.src, ack, 1, 0, 0), t_rto, gnext(gen)), ev.src))
+      []
+      req_ack0:   % BIND_PEER, NEGOTIATED(defaults), CANCEL_TIMER, REQUEST_DATA(1) -> FETCH(1)
+        phase = req AND NOT foreign(peer, ev) AND NOT cfg.pqreq AND cfg.dir = wr
+        AND pkt(ev, ack) AND ev.blk = 0
+        --> phase' = fetch; n' = 1; peer' = ev.src; ag' = AG_DEFAULT; armed' = FALSE;
+            out' = negd(bound(a_cxl_rqd(1), ev.src))
+      []
+      req_ignore:   % any other packet from the server's address binds nothing
+        phase = req AND ev.kind = e_packet AND NOT foreign(peer, ev)
+        AND ev.op /= error AND ev.op /= oack
+        AND NOT (cfg.dir = rd AND ev.op = data AND ev.blk = 1)
+        AND NOT (cfg.dir = wr AND ev.op = ack AND ev.blk = 0)
+        --> out' = A_NONE
+      []
+
+      % ---- In every state but REQ, DALLY, and ENDED, from the peer ----
+      peer_error:   % CANCEL_TIMER, DONE(aborted, code)  (PQT-REQ-204)
+        (phase = oack_sent OR phase = fetch OR phase = sent OR phase = recv)
+        AND pkt(ev, error) AND NOT foreign(peer, ev)
+        --> phase' = ended; armed' = FALSE; out' = a_end(aborted, ev.code)
+      []
+      peer_malformed:   % SEND(ERROR 4), CANCEL_TIMER, DONE(aborted, 4)
+        (phase = oack_sent OR phase = fetch OR phase = sent OR phase = recv)
+        AND ev.kind = e_malformed AND NOT foreign(peer, ev)
+        --> phase' = ended; armed' = FALSE; out' = a_err_end(peer, aborted, 4)
+      []
+
+      % ---- The sender: OACK_SENT, FETCH(n), SENT(n) ----
+      oack_ack0:   % CANCEL_TIMER, REQUEST_DATA(1) -> FETCH(1)
+        phase = oack_sent AND pkt(ev, ack) AND ev.blk = 0 AND NOT foreign(peer, ev)
+        --> phase' = fetch; n' = 1; armed' = FALSE; out' = a_cxl_rqd(1)
+      []
+      oack_ignore:   % D-F1-2: a packet no row names
+        phase = oack_sent AND ev.kind = e_packet AND NOT foreign(peer, ev)
+        AND ev.op /= error AND NOT (ev.op = ack AND ev.blk = 0) --> out' = A_NONE
+      []
+      fetch_ignore:
+        phase = fetch AND ev.kind = e_packet AND NOT foreign(peer, ev) AND ev.op /= error
+        --> out' = A_NONE
+      []
+      ready_not_now:   % D-F1-2: DATA_READY outside FETCH(n) or for another block
+        live(phase) AND ev.kind = e_data_ready AND NOT (phase = fetch AND ev.blk = n)
+        --> out' = A_ESTATE
+      []
+      ready_too_long:   % D-F1-2: more octets than the agreed blksize
+        phase = fetch AND ev.kind = e_data_ready AND ev.blk = n AND ev.len > ag.bs
+        --> out' = A_EINVAL
+      []
+      ready_ceiling:   % SEND(ERROR 3), CANCEL_TIMER, DONE(aborted, 3)  (PQT-REQ-211, 234)
+        phase = fetch AND ev.kind = e_data_ready AND ev.blk = n AND ev.len <= ag.bs
+        AND beyond(n, ev.len, ag.bs, sofar, cfg.tsmax)
+        --> phase' = ended; armed' = FALSE; out' = a_err_end(peer, aborted, 3)
+      []
+      ready_send:   % SEND(DATA n), SET_TIMER(rto) -> SENT(n)
+        phase = fetch AND ev.kind = e_data_ready AND ev.blk = n AND ev.len <= ag.bs
+        AND NOT beyond(n, ev.len, ag.bs, sofar, cfg.tsmax)
+        --> phase' = sent; slen' = ev.len; sofar' = sofar + ev.len;
+            lp' = (# op := data, blk := n, len := ev.len #);
+            armed' = TRUE; gen' = gnext(gen); rcount' = 0;
+            out' = a_send_tmr(mksnd(peer, data, n, ev.len, 0), t_rto, gnext(gen))
+      []
+      source_not_now:
+        live(phase) AND ev.kind = e_source_error AND phase /= fetch --> out' = A_ESTATE
+      []
+      source_bad_code:
+        phase = fetch AND ev.kind = e_source_error AND ev.code > 8 --> out' = A_EINVAL
+      []
+      source_error:   % SEND(ERROR code), CANCEL_TIMER, DONE(aborted, code)  (PQT-REQ-215)
+        phase = fetch AND ev.kind = e_source_error AND ev.code <= 8
+        --> phase' = ended; armed' = FALSE; out' = a_err_end(peer, aborted, ev.code)
+      []
+      sent_ack_more:   % ACK n, not final(n): CANCEL_TIMER, REQUEST_DATA(n + 1) -> FETCH(n + 1)
+        phase = sent AND pkt(ev, ack) AND ev.blk = n AND NOT foreign(peer, ev)
+        AND NOT fin(mut, slen, ag.bs) AND n < BMAX
+        --> phase' = fetch; n' = n + 1; armed' = FALSE; out' = a_cxl_rqd(n + 1)
+      []
+      sent_ack_final:   % ACK n, final(n): CANCEL_TIMER, DONE(completed)
+        phase = sent AND pkt(ev, ack) AND ev.blk = n AND NOT foreign(peer, ev)
+        AND (fin(mut, slen, ag.bs) OR n = BMAX)
+        --> phase' = ended; armed' = FALSE; out' = a_end(completed, 0)
+      []
+      sent_dup_ack:   % ACK m, m /= n: none.  The whole of PQT-REQ-206
+        phase = sent AND pkt(ev, ack) AND ev.blk /= n AND NOT foreign(peer, ev)
+        AND mut /= m_apprentice --> out' = A_NONE
+      []
+      sent_dup_ack_apprentice:   % SL-SAL-M001's defect: resend DATA n
+        phase = sent AND pkt(ev, ack) AND ev.blk /= n AND NOT foreign(peer, ev)
+        AND mut = m_apprentice --> out' = a_send(mksnd(peer, data, n, slen, 0))
+      []
+      sent_ignore:
+        phase = sent AND ev.kind = e_packet AND NOT foreign(peer, ev)
+        AND ev.op /= ack AND ev.op /= error --> out' = A_NONE
+      []
+
+      % ---- The receiver: RECV(n), DALLY(n) ----
+      recv_ceiling:   % DATA n beyond a ceiling: SEND(ERROR 3), CANCEL_TIMER, DONE(aborted, 3)
+        phase = recv AND pkt(ev, data) AND ev.blk = n AND NOT foreign(peer, ev)
+        AND beyond(n, ev.len, ag.bs, sofar, cfg.tsmax)
+        AND NOT (mut = m_wrap AND n = BMAX AND sofar + ev.len <= cfg.tsmax)
+        --> phase' = ended; armed' = FALSE; out' = a_err_end(peer, aborted, 3)
+      []
+      recv_wrap:   % SL-SAL-M007's defect: a full block BMAX is taken, and n wraps to 0
+        phase = recv AND pkt(ev, data) AND ev.blk = n AND NOT foreign(peer, ev)
+        AND mut = m_wrap AND n = BMAX AND ev.len = ag.bs AND sofar + ev.len <= cfg.tsmax
+        --> n' = 0; sofar' = sofar + ev.len;
+            lp' = (# op := ack, blk := n, len := 0 #);
+            armed' = TRUE; gen' = gnext(gen); rcount' = 0;
+            out' = a_dlv(n, ev.len, mksnd(peer, ack, n, 0, 0), t_rto, gnext(gen))
+      []
+      recv_final:   % DATA n, final: DELIVER, SEND(ACK n), SET_TIMER(dally) -> DALLY(n)
+        phase = recv AND pkt(ev, data) AND ev.blk = n AND NOT foreign(peer, ev)
+        AND NOT beyond(n, ev.len, ag.bs, sofar, cfg.tsmax) AND fin(mut, ev.len, ag.bs)
+        AND mut /= m_no_dally
+        --> phase' = dally; sofar' = sofar + ev.len;
+            lp' = (# op := ack, blk := n, len := 0 #);
+            armed' = TRUE; gen' = gnext(gen); rcount' = 0;
+            out' = a_dlv(n, ev.len, mksnd(peer, ack, n, 0, 0), t_dally, gnext(gen))
+      []
+      recv_final_no_dally:   % SL-SAL-M002's defect: completes without dallying
+        phase = recv AND pkt(ev, data) AND ev.blk = n AND NOT foreign(peer, ev)
+        AND NOT beyond(n, ev.len, ag.bs, sofar, cfg.tsmax) AND fin(mut, ev.len, ag.bs)
+        AND mut = m_no_dally
+        --> phase' = ended; sofar' = sofar + ev.len; armed' = FALSE;
+            out' = (((a_end(completed, 0) WITH .snd := mksnd(peer, ack, n, 0, 0))
+                     WITH .dlv := TRUE) WITH .dlv_blk := n) WITH .dlv_len := ev.len
+      []
+      recv_more:   % DATA n, not final: DELIVER, SEND(ACK n), SET_TIMER(rto) -> RECV(n + 1)
+        phase = recv AND pkt(ev, data) AND ev.blk = n AND NOT foreign(peer, ev)
+        AND NOT beyond(n, ev.len, ag.bs, sofar, cfg.tsmax) AND NOT fin(mut, ev.len, ag.bs)
+        AND n < BMAX
+        --> n' = n + 1; sofar' = sofar + ev.len;
+            lp' = (# op := ack, blk := n, len := 0 #);
+            armed' = TRUE; gen' = gnext(gen); rcount' = 0;
+            out' = a_dlv(n, ev.len, mksnd(peer, ack, n, 0, 0), t_rto, gnext(gen))
+      []
+      recv_dup_data:   % RECV(n), n >= 2, DATA n - 1: SEND(ACK n - 1)  (PQT-REQ-207)
+        phase = recv AND pkt(ev, data) AND n >= 2 AND ev.blk = n - 1 AND NOT foreign(peer, ev)
+        --> out' = a_send(mksnd(peer, ack, n - 1, 0, 0))
+      []
+      recv_ignore:   % DATA m, any other m; any other packet
+        phase = recv AND ev.kind = e_packet AND NOT foreign(peer, ev) AND ev.op /= error
+        AND NOT (ev.op = data AND (ev.blk = n OR (n >= 2 AND ev.blk = n - 1)))
+        --> out' = A_NONE
+      []
+      sink_not_now:
+        live(phase) AND ev.kind = e_sink_error AND phase /= recv AND phase /= dally
+        --> out' = A_ESTATE
+      []
+      sink_bad_code:
+        (phase = recv OR phase = dally) AND ev.kind = e_sink_error AND ev.code > 8
+        --> out' = A_EINVAL
+      []
+      sink_error:   % SEND(ERROR code), CANCEL_TIMER, DONE(aborted, code); DALLY too (PQT-SC-209.3)
+        (phase = recv OR phase = dally) AND ev.kind = e_sink_error AND ev.code <= 8
+        --> phase' = ended; armed' = FALSE; out' = a_err_end(peer, aborted, ev.code)
+      []
+      dally_data:   % DALLY(n), DATA n: SEND(ACK n)  (PQT-REQ-209)
+        phase = dally AND pkt(ev, data) AND ev.blk = n AND NOT foreign(peer, ev)
+        --> out' = a_send(mksnd(peer, ack, n, 0, 0))
+      []
+      dally_error:   % CANCEL_TIMER, DONE(completed, code)
+        phase = dally AND pkt(ev, error) AND NOT foreign(peer, ev)
+        --> phase' = ended; armed' = FALSE; out' = a_end(completed, ev.code)
+      []
+      dally_ignore:   % any other packet, malformed datagrams included
+        phase = dally AND dgram(ev) AND NOT foreign(peer, ev)
+        AND NOT (ev.kind = e_packet AND ev.op = data AND ev.blk = n)
+        AND NOT (ev.kind = e_packet AND ev.op = error)
+        --> out' = A_NONE
+      []
+
+      % ---- CANCEL ----
+      cancel_bad_code:
+        live(phase) AND ev.kind = e_cancel AND ev.code > 8 --> out' = A_EINVAL
+      []
+      cancel_dally:   % CANCEL_TIMER, DONE(completed, code): nothing is sent
+        phase = dally AND ev.kind = e_cancel AND ev.code <= 8
+        --> phase' = ended; armed' = FALSE; out' = a_end(completed, ev.code)
+      []
+      cancel_req:   % in REQ: CANCEL_TIMER, DONE(aborted, code)
+        phase = req AND ev.kind = e_cancel AND ev.code <= 8
+        --> phase' = ended; armed' = FALSE; out' = a_end(aborted, ev.code)
+      []
+      cancel_bound:   % peer bound: SEND(ERROR code), CANCEL_TIMER, DONE(aborted, code)
+        (phase = oack_sent OR phase = fetch OR phase = sent OR phase = recv)
+        AND ev.kind = e_cancel AND ev.code <= 8
+        --> phase' = ended; armed' = FALSE; out' = a_err_end(peer, aborted, ev.code)
+      []
+
+      % ---- TIMER (D-F1-2, D-F1-3) ----
+      timer_stale:   % not armed, or not the latest generation: ignored
+        live(phase) AND ev.kind = e_timer AND NOT (armed AND ev.tgen = gen)
+        --> out' = A_NONE
+      []
+      dally_timer:   % the dally timer: CANCEL_TIMER, DONE(completed)
+        phase = dally AND ev.kind = e_timer AND armed AND ev.tgen = gen
+        --> phase' = ended; armed' = FALSE; out' = a_end(completed, 0)
+      []
+      retransmit:   % SEND(last packet), SET_TIMER(rto)
+        (phase = req OR phase = oack_sent OR phase = sent OR phase = recv)
+        AND ev.kind = e_timer AND armed AND ev.tgen = gen AND rcount < cfg.rmax
+        --> rcount' = rcount + 1; gen' = gnext(gen);
+            out' = a_send_tmr(mksnd(IF phase = req THEN server ELSE peer ENDIF,
+                                  lp.op, lp.blk, lp.len, 0), t_rto, gnext(gen))
+      []
+      exhausted_req:   % in REQ: CANCEL_TIMER, DONE(abandoned, 0)
+        phase = req AND ev.kind = e_timer AND armed AND ev.tgen = gen AND rcount >= cfg.rmax
+        --> phase' = ended; armed' = FALSE;
+            out' = a_end(IF mut = m_exhaust_aborted THEN aborted ELSE abandoned ENDIF, 0)
+      []
+      exhausted_bound:   % peer bound: SEND(ERROR 0), CANCEL_TIMER, DONE(abandoned, 0)
+        (phase = oack_sent OR phase = sent OR phase = recv)
+        AND ev.kind = e_timer AND armed AND ev.tgen = gen AND rcount >= cfg.rmax
+        --> phase' = ended; armed' = FALSE;
+            out' = a_err_end(peer, IF mut = m_exhaust_aborted THEN aborted ELSE abandoned ENDIF, 0)
+      []
+      ELSE --> gap' = TRUE; out' = A_NONE
+    ]
+  END;
+
+  % ------------------------------------------------------------------
+  % The environment of the generic instance (A6)
+  % ------------------------------------------------------------------
+
+  % A4: every datagram and request comes from an endpoint.  A6: a DATA
+  % packet's payload is at most the agreed blksize.
+  admissible(e: Ev, bs: Len): BOOLEAN =
+        ((e.kind = e_packet OR e.kind = e_malformed OR e.kind = e_request) => e.src /= nobody)
+    AND ((e.kind = e_packet AND e.op = data) => e.len <= bs);
+
+  % A7: a build's parameters lie in their ranges (04-product-line.md,
+  % PQT-PAR-01 and PQT-PAR-02).
+  valid_bld(b: Bld): BOOLEAN =
+    BSMIN <= b.bsmax AND b.bsmax <= BSOPT AND 1 <= b.tmin AND b.tmin <= b.tmax AND b.tmax <= TOMAX;
+
+  % Any event at every step.  The configuration is chosen once, at the
+  % start, and never changes.  The build is chosen again at every step
+  % (A13): the machine reads it only in IDLE, where no step before has
+  % changed its state, so this adds no behavior and keeps the state small.
+  env: MODULE =
+  BEGIN
+    INPUT  ag: Agr
+    OUTPUT ev: Ev, cfg: Cfg, bld: Bld
+    INITIALIZATION
+      ev IN { e: Ev | admissible(e, BSDEF) };
+      bld IN { b: Bld | valid_bld(b) }
+    TRANSITION
+    [
+      any_event: TRUE -->
+        ev' IN { e: Ev | admissible(e, ag'.bs) };
+        bld' IN { b: Bld | valid_bld(b) }
+    ]
+  END;
+
+  % An observer.  It changes nothing in the machine.  In each state it holds
+  % the machine's state before the step just taken (p_*), the source of
+  % that step's event (p_src), and what the actions so far add up to.
+  % A property about one step reads the state and the event before the
+  % step, and, under X, the state and the actions after it.
+  obs: MODULE =
+  BEGIN
+    INPUT  ev: Ev, phase: Phase, n: Block, peer: Ep, armed: BOOLEAN, gen: Gen,
+           rcount: Rcnt, slen: Len, out: Out
+    OUTPUT p_phase: Phase, p_n: Block, p_peer: Ep, p_armed: BOOLEAN, p_gen: Gen,
+           p_rcount: Rcnt, p_slen: Len, p_src: Ep,
+           dones: [0..2], hi_data: Block, hi_ack: Block, acked: Block
+    INITIALIZATION
+      p_phase = idle; p_n = 0; p_peer = nobody; p_armed = FALSE; p_gen = 0;
+      p_rcount = 0; p_slen = 0; p_src = nobody;
+      dones = 0; hi_data = 0; hi_ack = 0; acked = 0
+    TRANSITION
+    [
+      observe_step: TRUE -->
+        p_phase' = phase; p_n' = n; p_peer' = peer; p_armed' = armed; p_gen' = gen;
+        p_rcount' = rcount; p_slen' = slen; p_src' = ev.src;
+        % the DONEs among the actions of every step so far
+        dones' = IF out'.done.on AND dones < 2 THEN dones + 1 ELSE dones ENDIF;
+        % the highest DATA and ACK blocks sent in the steps before the next
+        hi_data' = IF out.snd.on AND out.snd.op = data AND out.snd.blk > hi_data
+                   THEN out.snd.blk ELSE hi_data ENDIF;
+        hi_ack' = IF out.snd.on AND out.snd.op = ack AND out.snd.blk > hi_ack
+                  THEN out.snd.blk ELSE hi_ack ENDIF;
+        % the highest block a sender has seen acknowledged and moved past
+        acked' = IF phase = sent AND phase' = fetch AND n > acked THEN n ELSE acked ENDIF
+    ]
+  END;
+
+  system:   MODULE = env || endpoint[m_none] || obs;
+  % The twin: two copies of the machine fed the same events (P016).
+  twin:     MODULE = env || endpoint[m_none] ||
+                     (RENAME phase TO phase2, n TO n2, peer TO peer2, armed TO armed2,
+                             gen TO gen2, rcount TO rcount2, lp TO lp2, slen TO slen2,
+                             sofar TO sofar2, ag TO ag2, rq TO rq2, out TO out2, gap TO gap2
+                      IN endpoint[m_none]);
+  mut_apprentice:  MODULE = env || endpoint[m_apprentice] || obs;
+  mut_no_dally:    MODULE = env || endpoint[m_no_dally] || obs;
+  mut_const_bs:    MODULE = env || endpoint[m_const_bs] || obs;
+  mut_to_peer:     MODULE = env || endpoint[m_foreign_to_peer] || obs;
+  mut_foreign_end: MODULE = env || endpoint[m_foreign_abort] || obs;
+  mut_exhaust:     MODULE = env || endpoint[m_exhaust_aborted] || obs;
+  mut_wrap:        MODULE = env || endpoint[m_wrap] || obs;
+
+  % ------------------------------------------------------------------
+  % Lemmas
+  % ------------------------------------------------------------------
+
+  % SL-SAL-L001: the generation counter never reaches its bound (A8), so
+  % gnext always adds one, as D-F1-3 says each SET_TIMER does.
+  l001_gen_below_bound: LEMMA system |- G(gen < GMAX);
+
+  % SL-SAL-L002: no timer is armed in FETCH, ENDED, or before a start
+  % (D-F1-1: FETCH "no timer armed"; every DONE is preceded by CANCEL_TIMER).
+  l002_armed_phases: LEMMA system |-
+    G(armed <=> (phase = req OR phase = oack_sent OR phase = sent
+                 OR phase = recv OR phase = dally));
+
+  % ------------------------------------------------------------------
+  % Properties.  Each holds of `system`, or for P016 of `twin`.
+  % ------------------------------------------------------------------
+
+  % The step's event is the timer the machine armed last.
+  fired(armed: BOOLEAN, gen: Gen, e: Ev): BOOLEAN = e.kind = e_timer AND armed AND e.tgen = gen;
+
+  % SL-SAL-P001 satisfies PQT-SC-204.2 (PQT-REQ-204), and more: every event
+  % in every state is answered by a row of D-F1-1 or D-F1-2.  06-design.md
+  % D-F1-2: "A well-formed packet from the bound peer that no row above
+  % names is ignored"; "An event that cannot happen in the current state is
+  % a precondition failure".  `gap` is set only when no row applies.
+  p001_every_event_has_a_row: THEOREM system |- G(NOT gap);
+
+  % SL-SAL-P002 satisfies PQT-SC-206.1 (PQT-REQ-206)
+  % "a duplicate ACK produces no SEND, no timer change, and no state change."
+  p002_dup_ack_does_nothing: THEOREM system |-
+    G((phase = sent AND pkt(ev, ack) AND ev.src = peer AND ev.blk /= n)
+      => X(out = A_NONE AND phase = sent AND n = p_n AND armed = p_armed
+           AND gen = p_gen AND rcount = p_rcount));
+
+  % SL-SAL-P003 satisfies PQT-SC-206.2 (PQT-REQ-206)
+  % RFC 1123 S4.2.3.1: an implementation "MUST NOT resend the current DATA
+  % packet in response to a duplicate ACK".  Each DATA is sent once, apart
+  % from retransmissions caused by the timer: a DATA whose block was sent
+  % before goes out only in a TIMER step.
+  p003_resend_only_on_timer: THEOREM system |-
+    G(ev.kind /= e_timer
+      => X(NOT (out.snd.on AND out.snd.op = data AND out.snd.blk <= hi_data)));
+
+  % SL-SAL-P004 satisfies PQT-SC-210.1 (PQT-REQ-210)
+  % RFC 1350 S2: each data packet "must be acknowledged by an acknowledgment
+  % packet before the next packet can be sent".  The sender requests block
+  % m + 1 only in the step that takes ACK m in SENT(m), and sends a new DATA
+  % only for the block after the last one acknowledged.
+  p004_lockstep: THEOREM system |-
+    G(X(out.rqd AND out.rqd_blk >= 2)
+      => phase = sent AND pkt(ev, ack) AND ev.src = peer AND ev.blk = n)
+    AND G(out.rqd AND out.rqd_blk >= 2 => p_phase = sent AND out.rqd_blk = p_n + 1)
+    AND G(out.snd.on AND out.snd.op = data AND out.snd.blk > hi_data
+          => out.snd.blk = acked + 1);
+
+  % SL-SAL-P005 satisfies PQT-SC-211.1 (PQT-REQ-211)
+  % "A transfer shall use block numbers 1 to 65535 only."  DATA carries
+  % block 1 or more, and no DATA or ACK block number is ever lower than one
+  % sent before, which is what a wrap would make it.
+  p005_no_wrap: THEOREM system |-
+    G(out.snd.on AND out.snd.op = data => out.snd.blk >= 1 AND out.snd.blk >= hi_data)
+    AND G(out.snd.on AND out.snd.op = ack => out.snd.blk >= hi_ack);
+
+  % SL-SAL-P006 satisfies PQT-REQ-211 and D-F1-8
+  % "A sender whose block 65535 would be full shall instead send ERROR 3 and
+  % end the transfer aborted; so shall a receiver that receives a full
+  % block 65535."
+  p006_block_ceiling: THEOREM system |-
+    G((phase = fetch AND n = BMAX AND ev.kind = e_data_ready AND ev.blk = BMAX
+       AND ev.len = ag.bs)
+      OR (phase = recv AND n = BMAX AND pkt(ev, data) AND ev.src = peer
+          AND ev.blk = BMAX AND ev.len = ag.bs)
+      => X(out.snd.on AND out.snd.op = error AND out.snd.code = 3
+           AND out.done.on AND out.done.outcome = aborted));
+
+  % SL-SAL-P007 satisfies PQT-SC-212.1 (PQT-REQ-212)
+  % "each machine emits DONE exactly once, and nothing after it."  And
+  % D-F1-1: "Every DONE is immediately preceded by CANCEL_TIMER".
+  p007_done_once: THEOREM system |-
+    G(dones <= 1)
+    AND G(phase = ended AND ev.kind /= e_none => X(out = A_ESTATE))
+    AND G(out.done.on => out.cxl);
+
+  % SL-SAL-P008 satisfies PQT-SC-208.2 and PQT-SC-212.2 (PQT-REQ-208, 212)
+  % "retransmission exhaustion yields abandoned, never aborted."  And
+  % abandoned means exactly that: it ends no step but a TIMER step.
+  p008_abandoned_iff_exhausted: THEOREM system |-
+    G(X(out.done.on AND out.done.outcome = abandoned) => ev.kind = e_timer)
+    AND G(ev.kind = e_timer AND phase /= dally
+          => X(out.done.on => out.done.outcome = abandoned));
+
+  % SL-SAL-P009 satisfies PQT-REQ-208
+  % "After PQT-PAR-06 retransmissions of one packet without progress, the
+  % endpoint shall send ERROR 0 to its peer, if it has bound one, and end
+  % the transfer abandoned."  No packet is resent more than retransmit_max
+  % times, and the timeout after the last resend ends the transfer.
+  p009_bounded_retransmission: THEOREM system |-
+    G(rcount <= cfg.rmax)
+    AND G((fired(armed, gen, ev) AND phase /= dally AND rcount = cfg.rmax)
+          => X(out.done.on AND out.done.outcome = abandoned
+               AND (p_phase /= req => out.snd.on AND out.snd.op = error
+                                      AND out.snd.code = 0 AND out.snd.dst = p_peer)
+               AND (p_phase = req => NOT out.snd.on)));
+
+  % SL-SAL-P010 satisfies PQT-SC-204.1 (PQT-REQ-204)
+  % "receipt of an ERROR from the peer emits CANCEL_TIMER and DONE(aborted),
+  % or DONE(completed) while dallying, and no SEND."
+  p010_error_ends: THEOREM system |-
+    G((live(phase) AND pkt(ev, error) AND NOT foreign(peer, ev))
+      => X(out.cxl AND out.done.on AND NOT out.snd.on
+           AND (out.done.outcome = completed <=> p_phase = dally)
+           AND (out.done.outcome = aborted <=> p_phase /= dally)));
+
+  % SL-SAL-P011 satisfies PQT-REQ-204
+  % "An endpoint shall not acknowledge or retransmit an ERROR."  The packet
+  % a timeout resends is never an ERROR, and no ACK answers one.
+  p011_error_not_resent: THEOREM system |-
+    G(lp.op /= error)
+    AND G(pkt(ev, error) => X(NOT (out.snd.on AND out.snd.op = ack)));
+
+  % SL-SAL-P012 satisfies PQT-SC-202.1, PQT-SC-202.2 (PQT-REQ-202)
+  % "the ERROR 5's destination is the datagram's source, never the peer";
+  % "the machine's state is unchanged: the same block is expected, and the
+  % timer is neither reset nor canceled."
+  p012_foreign_tid: THEOREM system |-
+    G((live(phase) AND dgram(ev) AND foreign(peer, ev))
+      => X(out = a_send(mksnd(p_src, error, 0, 0, 5)) AND out.snd.dst /= p_peer
+           AND phase = p_phase AND n = p_n AND peer = p_peer
+           AND armed = p_armed AND gen = p_gen AND rcount = p_rcount));
+
+  % SL-SAL-P013 satisfies PQT-SC-207.1 (PQT-REQ-207)
+  % "a duplicate DATA elicits the previous ACK again, and no DELIVER"; and
+  % the receiver "shall not advance the expected block ... or change its
+  % timer."
+  p013_dup_data: THEOREM system |-
+    G((phase = recv AND n >= 2 AND pkt(ev, data) AND ev.src = peer AND ev.blk + 1 = n)
+      => X(out = a_send(mksnd(p_peer, ack, p_n - 1, 0, 0))
+           AND phase = recv AND n = p_n AND armed = p_armed AND gen = p_gen));
+
+  % SL-SAL-P014 satisfies PQT-SC-209.1, PQT-SC-209.2 (PQT-REQ-209)
+  % "a final DATA arriving again during the dally elicits the final ACK
+  % again"; "the dally timer's expiry emits DONE(completed)."  And the
+  % receiver dallies after every final block it delivers.
+  p014_dally: THEOREM system |-
+    G((phase = dally AND pkt(ev, data) AND ev.src = peer AND ev.blk = n)
+      => X(out = a_send(mksnd(p_peer, ack, p_n, 0, 0))))
+    AND G((phase = dally AND fired(armed, gen, ev)) => X(out = a_end(completed, 0)))
+    AND G(out.dlv => (out.dlv_len < ag.bs <=> phase = dally));
+
+  % SL-SAL-P015 satisfies PQT-SC-205.1, PQT-SC-205.2, PQT-SC-232.3 (PQT-REQ-205, 232)
+  % "A DATA packet whose payload length is less than the agreed block size
+  % shall be the final block."  The receiver arms the dally timer, and the
+  % sender completes on the ACK, exactly when the payload is shorter than
+  % the agreed blksize, never a constant.
+  p015_final_by_agreed_blksize: THEOREM system |-
+    G(out.dlv => (out.tmr.on AND out.tmr.kind = t_dally <=> out.dlv_len < ag.bs))
+    AND G((phase = sent AND pkt(ev, ack) AND ev.src = peer AND ev.blk = n)
+          => X(out.done.on <=> p_slen < ag.bs));
+
+  % SL-SAL-P016 satisfies PQT-REQ-903 and PQT-REQ-901
+  % PQT-REQ-903: "so that each part is deterministic and each trace has one
+  % meaning."  Two copies of the machine given the same events stay equal.
+  p016_deterministic: THEOREM twin |-
+    G(phase = phase2 AND n = n2 AND peer = peer2 AND armed = armed2 AND gen = gen2
+      AND rcount = rcount2 AND lp = lp2 AND slen = slen2 AND sofar = sofar2
+      AND ag = ag2 AND rq = rq2 AND out = out2);
+
+  % SL-SAL-P017 satisfies PQT-SC-201.1 (PQT-REQ-201)
+  % "the initiator's machine emits BIND_PEER with the first reply's source."
+  % It binds once, before which no peer is bound, and to the datagram's
+  % source; afterward that is the peer.
+  p017_bind_first_reply: THEOREM system |-
+    G(out.bind => p_peer = nobody AND p_phase = req AND out.bind_to = p_src
+                  AND peer = p_src);
+
+  % SL-SAL-P018 satisfies PQT-SC-203.1, PQT-SC-236.2 (PQT-REQ-203, 236)
+  % "an option-free WRQ is answered by ACK 0"; "an option-free RRQ gets
+  % DATA 1, never an empty OACK."  A responder that starts sends an OACK
+  % exactly when it accepted an option; otherwise ACK 0 for a write, and
+  % REQUEST_DATA(1) for a read.
+  p018_oack_iff_accepted: THEOREM system |-
+    G((phase = idle AND ev.kind = e_request)
+      => X((phase /= idle AND phase /= refused)
+           => ((out.snd.on AND out.snd.op = oack) <=> (ag.a_bs OR ag.a_to OR ag.a_ts OR ag.a_pq))))
+    AND G((phase = idle AND ev.kind = e_request AND ev.rd.wrq)
+          => X((phase /= idle AND phase /= refused AND NOT (out.snd.on AND out.snd.op = oack))
+               => out.snd.on AND out.snd.op = ack AND out.snd.blk = 0))
+    AND G((phase = idle AND ev.kind = e_request AND NOT ev.rd.wrq)
+          => X((phase /= idle AND phase /= refused AND NOT out.snd.on)
+               => out.rqd AND out.rqd_blk = 1));
+
+  % The step ends the transfer with ERROR 8, aborted.
+  refused8(o: Out): BOOLEAN =
+    o.snd.on AND o.snd.op = error AND o.snd.code = 8 AND o.done.on AND o.done.outcome = aborted;
+
+  % SL-SAL-P019 satisfies PQT-SC-237.1, PQT-SC-237.2, PQT-SC-309.1, PQT-SC-309.2
+  % (PQT-REQ-237, PQT-REQ-309).  "an OACK naming an unrequested option is
+  % refused with ERROR 8"; "an OACK raising blksize above the request is
+  % refused with ERROR 8"; "DATA 1 in reply to a PQ request yields ERROR 8
+  % and DONE(aborted)"; "an OACK omitting pqsid yields ERROR 8".  The last
+  % two are for a device with pq_required 1 (PQT-REQ-309, D-F1-1).  And with
+  % pq_required the machine never negotiates parameters that lack PQ.
+  p019_oack_refusal: THEOREM system |-
+    G((phase = req AND pkt(ev, oack) AND NOT foreign(peer, ev)
+       AND (   (ev.oa.bs_n AND NOT rq.bs_n) OR (ev.oa.to_n AND NOT rq.to_n)
+            OR (ev.oa.ts_n AND NOT rq.ts_n) OR (ev.oa.sid_n AND NOT rq.sid_n)
+            OR (ev.oa.nonce_n AND NOT rq.nonce_n) OR ev.oa.other_n       % 237.1
+            OR (ev.oa.bs_n AND ev.oa.bs > rq.bs)                         % 237.2
+            OR (cfg.pqreq AND NOT ev.oa.sid_n)))                         % 309.2
+      => X(refused8(out)))
+    AND G((phase = req AND cfg.pqreq AND NOT foreign(peer, ev)
+           AND ((cfg.dir = rd AND pkt(ev, data) AND ev.blk = 1)
+                OR (cfg.dir = wr AND pkt(ev, ack) AND ev.blk = 0)))      % 309.1
+          => X(refused8(out)))
+    AND G(out.neg AND cfg.pqreq => ag.pq);
+
+  % SL-SAL-P020 satisfies PQT-SC-234.2 (PQT-REQ-234)
+  % "a receiver whose peer stated a small tsize and then sent more data
+  % stops at PQT-PAR-03 with ERROR 3".  The octets sent or delivered never
+  % exceed the machine's tsize_max, whatever tsize was agreed, and a DATA
+  % that would pass it ends the transfer with ERROR 3.
+  p020_size_ceiling: THEOREM system |-
+    G(sofar <= cfg.tsmax)
+    AND G((phase = recv AND pkt(ev, data) AND ev.src = peer AND ev.blk = n
+           AND sofar + ev.len > cfg.tsmax)
+          => X(out.snd.on AND out.snd.op = error AND out.snd.code = 3
+               AND out.done.on AND out.done.outcome = aborted));
+
+  % SL-SAL-P021 satisfies PQT-SC-203.2 (PQT-REQ-203)
+  % "the block number an emitted ACK carries and the block number the
+  % machine expects next are two values".  In RECV(n) the ACK sent is n - 1,
+  % except the OACK of a responder of a write, waiting for block 1.
+  p021_ack_is_previous: THEOREM system |-
+    G(phase = recv AND lp.op = ack => lp.blk + 1 = n)
+    AND G(phase = recv AND lp.op = oack => n = 1);
+
+  % ------------------------------------------------------------------
+  % Witnesses.  Each must yield a counterexample for `system`: the
+  % behavior a property constrains happens.
+  % ------------------------------------------------------------------
+
+  % SL-SAL-W001 (for P002, P003): a duplicate ACK reaches a sender.
+  w001_dup_ack: THEOREM system |-
+    G(NOT (phase = sent AND pkt(ev, ack) AND ev.src = peer AND ev.blk /= n));
+  % SL-SAL-W002 (for P004, P005): a sender reaches the last block and completes.
+  w002_sender_completes: THEOREM system |-
+    G(NOT (p_phase = sent AND p_n = BMAX AND out.done.on AND out.done.outcome = completed));
+  % SL-SAL-W003 (for P006): a sender reaches the block ceiling with a full block.
+  w003_sender_ceiling: THEOREM system |-
+    G(NOT (phase = fetch AND n = BMAX AND ev.kind = e_data_ready AND ev.blk = BMAX
+           AND ev.len = ag.bs));
+  % SL-SAL-W004 (for P006): a receiver gets a full block at the ceiling.
+  w004_receiver_ceiling: THEOREM system |-
+    G(NOT (phase = recv AND n = BMAX AND pkt(ev, data) AND ev.src = peer
+           AND ev.blk = BMAX AND ev.len = ag.bs));
+  % SL-SAL-W005 (for P008, P009): a bound endpoint exhausts its retransmissions.
+  w005_exhausted: THEOREM system |-
+    G(NOT (out.done.on AND out.done.outcome = abandoned AND p_phase /= req
+           AND cfg.rmax = RMAXB));
+  % SL-SAL-W006 (for P010): an ERROR from the peer arrives while dallying.
+  w006_error_in_dally: THEOREM system |-
+    G(NOT (phase = dally AND pkt(ev, error) AND ev.src = peer));
+  % SL-SAL-W007 (for P012): a foreign datagram reaches a bound endpoint in SENT.
+  w007_foreign: THEOREM system |-
+    G(NOT (phase = sent AND ev.kind = e_packet AND foreign(peer, ev)));
+  % SL-SAL-W008 (for P013): a duplicate DATA reaches a receiver.
+  w008_dup_data: THEOREM system |-
+    G(NOT (phase = recv AND n >= 2 AND pkt(ev, data) AND ev.src = peer AND ev.blk + 1 = n));
+  % SL-SAL-W009 (for P014): the dally timer fires.
+  w009_dally_timer: THEOREM system |-
+    G(NOT (phase = dally AND fired(armed, gen, ev)));
+  % SL-SAL-W010 (for P015): a receiver at a negotiated blksize gets a block
+  % that is shorter than the agreed blksize and not shorter than the default.
+  w010_nondefault_final: THEOREM system |-
+    G(NOT (out.dlv AND out.dlv_len < ag.bs AND out.dlv_len >= BSDEF));
+  % SL-SAL-W011 (for P017, P019): an initiator accepts an OACK.
+  w011_oack_accepted: THEOREM system |- G(NOT (out.bind AND out.neg AND ag.a_bs));
+  % SL-SAL-W012 (for P019): an initiator gets an OACK that raises blksize.
+  w012_oack_refused: THEOREM system |-
+    G(NOT (phase = req AND pkt(ev, oack) AND NOT foreign(peer, ev)
+           AND rq.bs_n AND ev.oa.bs_n AND ev.oa.bs > rq.bs));
+  % SL-SAL-W013 (for P018): a responder answers a request with an OACK.
+  w013_responder_oack: THEOREM system |-
+    G(NOT (p_phase = idle AND out.snd.on AND out.snd.op = oack));
+  % SL-SAL-W014 (for P020): a receiver hits its size ceiling.
+  w014_size_ceiling: THEOREM system |-
+    G(NOT (p_phase = recv AND out.snd.on AND out.snd.code = 3 AND out.done.on AND p_n < BMAX));
+
+  % ------------------------------------------------------------------
+  % Mutants.  Each must yield a counterexample: a property catches its
+  % defect.
+  % ------------------------------------------------------------------
+
+  % SL-SAL-M001: P003 catches the Sorcerer's Apprentice (RFC 1123 S4.2.3.1).
+  m001_apprentice_caught: THEOREM mut_apprentice |-
+    G(ev.kind /= e_timer
+      => X(NOT (out.snd.on AND out.snd.op = data AND out.snd.blk <= hi_data)));
+  % SL-SAL-M002: P015 catches a receiver that completes without dallying.
+  m002_no_dally_caught: THEOREM mut_no_dally |-
+    G(out.dlv => (out.tmr.on AND out.tmr.kind = t_dally <=> out.dlv_len < ag.bs));
+  % SL-SAL-M003: P015 catches final-block detection against a constant.
+  m003_const_bs_caught: THEOREM mut_const_bs |-
+    G(out.dlv => (out.tmr.on AND out.tmr.kind = t_dally <=> out.dlv_len < ag.bs));
+  % SL-SAL-M004: P012 catches ERROR 5 sent to the peer.
+  m004_foreign_to_peer_caught: THEOREM mut_to_peer |-
+    G((live(phase) AND dgram(ev) AND foreign(peer, ev))
+      => X(out = a_send(mksnd(p_src, error, 0, 0, 5)) AND out.snd.dst /= p_peer
+           AND phase = p_phase AND n = p_n AND peer = p_peer
+           AND armed = p_armed AND gen = p_gen AND rcount = p_rcount));
+  % SL-SAL-M005: P012 catches a foreign datagram that ends the transfer.
+  m005_foreign_abort_caught: THEOREM mut_foreign_end |-
+    G((live(phase) AND dgram(ev) AND foreign(peer, ev))
+      => X(out = a_send(mksnd(p_src, error, 0, 0, 5)) AND out.snd.dst /= p_peer
+           AND phase = p_phase AND n = p_n AND peer = p_peer
+           AND armed = p_armed AND gen = p_gen AND rcount = p_rcount));
+  % SL-SAL-M006: P008 catches exhaustion reported as aborted.
+  m006_exhaust_aborted_caught: THEOREM mut_exhaust |-
+    G(ev.kind = e_timer AND phase /= dally
+      => X(out.done.on => out.done.outcome = abandoned));
+  % SL-SAL-M007: P005 catches a receiver whose block counter wraps.
+  m007_wrap_caught: THEOREM mut_wrap |-
+    G(out.snd.on AND out.snd.op = ack => out.snd.blk >= hi_ack);
+
+END
