@@ -1,0 +1,4 @@
+(rocq.theory
+ (name brick_examples)
+ (theories rocq-stdlib rocq-iris rocq-stdpp rocq-skylabs-prelude rocq-skylabs-iris
+  rocq-skylabs-brick rocq-skylabs-brick-cpp-prog))
