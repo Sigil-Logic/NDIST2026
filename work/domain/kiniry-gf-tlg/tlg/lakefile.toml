@@ -1,0 +1,9 @@
+name = "tlg"
+defaultTargets = ["tlg"]
+
+[[lean_lib]]
+name = "Tlg"
+
+[[lean_exe]]
+name = "tlg"
+root = "Main"

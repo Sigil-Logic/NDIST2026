@@ -1,0 +1,45 @@
+concrete DomainEng of Domain = DomainLexEng ** open Prelude in {
+  lin
+    UseCl c = c ;
+    ForEvery _ cn v s = {s = "for" ++ "every" ++ cn.s ! Sg ++ v.s ++ "," ++ s.s} ;
+    PredCl _ np vp = {s = np.s ++ vp.pos} ;
+    NegCl _ np vp = {s = np.s ++ vp.neg} ;
+    OnlyIf a b = {s = a.s ++ "only" ++ "if" ++ b.s} ;
+    DetCN _ d cn = {s = d.s ++ cn.s ! d.n} ;
+    DetRN _ _ d rn t = {s = d.s ++ rn.s ! d.n ++ "of" ++ t.s} ;
+    TheRN _ _ rn t = {s = "the" ++ rn.s ! Sg ++ "of" ++ t.s} ;
+    TermNP _ t = t ;
+    TheFRN _ _ rn t = {s = "the" ++ rn.s ! Sg ++ "of" ++ t.s} ;
+    VarTerm _ v = v ;
+    V2NP _ _ v np = {pos = v.s ++ np.s ; neg = v.neg ++ np.s} ;
+    UseV1 _ v = {pos = v.s ; neg = v.neg} ;
+    HasRN _ _ d rn = {pos = "has" ++ d.s ++ rn.s ! d.n ; neg = "does" ++ "not" ++ "have" ++ d.s ++ rn.s ! d.n} ;
+    HasFRN _ _ d rn = {pos = "has" ++ d.s ++ rn.s ! d.n ; neg = "does" ++ "not" ++ "have" ++ d.s ++ rn.s ! d.n} ;
+    IsCN _ cn = {pos = "is" ++ artA ++ cn.s ! Sg ; neg = "is" ++ "not" ++ artA ++ cn.s ! Sg} ;
+    IsAdj _ a = {pos = "is" ++ a.s ; neg = "is" ++ "not" ++ a.s} ;
+    IsTerm _ t = {pos = "is" ++ t.s ; neg = "is" ++ "not" ++ t.s} ;
+    IsRNOf _ _ rn t = {pos = "is" ++ artA ++ rn.s ! Sg ++ "of" ++ t.s ;
+                       neg = "is" ++ "not" ++ artA ++ rn.s ! Sg ++ "of" ++ t.s} ;
+    IsCmp c t = {pos = "is" ++ c.s ++ t.s ; neg = "is" ++ "not" ++ c.s ++ t.s} ;
+    AndVP _ a b = {pos = a.pos ++ "and" ++ b.pos ; neg = nonExist} ;
+    AdjCN _ a cn = {s = \\n => a.s ++ cn.s ! n} ;
+    RelVP _ cn vp = {s = \\n => cn.s ! n ++ "that" ++ vp.pos} ;
+    RelSlash _ _ cn np v = {s = \\n => cn.s ! n ++ "that" ++ np.s ++ v.s} ;
+    every_Det = {s = "every" ; n = Sg} ;
+    a_Det = {s = artA ; n = Sg} ;
+    no_Det = {s = "no" ; n = Sg} ;
+    exactly_one_Det = {s = "exactly" ++ "one" ; n = Sg} ;
+    at_most_one_Det = {s = "at" ++ "most" ++ "one" ; n = Sg} ;
+    at_least_one_Det = {s = "at" ++ "least" ++ "one" ; n = Sg} ;
+    exactly_two_Det = {s = "exactly" ++ "two" ; n = Pl} ;
+    a_RDet = {s = artA ; n = Sg} ;
+    no_RDet = {s = "no" ; n = Sg} ;
+    exactly_one_RDet = {s = "exactly" ++ "one" ; n = Sg} ;
+    at_most_one_RDet = {s = "at" ++ "most" ++ "one" ; n = Sg} ;
+    at_least_one_RDet = {s = "at" ++ "least" ++ "one" ; n = Sg} ;
+    exactly_two_RDet = {s = "exactly" ++ "two" ; n = Pl} ;
+    at_least_Cmp = {s = "at" ++ "least"} ;
+    at_most_Cmp = {s = "at" ++ "most"} ;
+    greater_Cmp = {s = "greater" ++ "than"} ;
+    less_Cmp = {s = "less" ++ "than"} ;
+}

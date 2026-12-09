@@ -1,0 +1,139 @@
+# corpus.tsv: the domain model's sentences, in the controlled language.
+#
+# Columns, tab separated:
+#
+#   id  dom  kind  readings  english  sentence  note
+#
+# kind is one of
+#   Def      a restatement of the entry's meaning; together the Def
+#            sentences are the domain theory, which Alloy checks
+#   Finding  the literal reading of the ICD's own wording, which the
+#            grammars and Alloy show to be wrong; never in the theory
+#   Probe    a sentence that shows the method at work; not in the theory
+#
+# readings is the number of well-sorted readings in the controlled
+# language: GF's typechecked trees and the type-logical grammar's
+# surface-scope readings, which must be the same formulas.  english is
+# the number the type-logical grammar finds when an object may also take
+# scope over its clause, as it may in English.  Every sentence must be
+# covered: when readings is 0, the type-logical grammar must still derive
+# it, with every reading ill sorted, and GF must parse it and fail to
+# typecheck it.  The sentence is lower case, as the controlled language
+# writes it.
+
+D001.1	PQT-DOM-001	Def	1	1	every transfer has exactly one initiator.
+D001.2	PQT-DOM-001	Def	1	1	every transfer has exactly one responder.
+D001.3	PQT-DOM-001	Def	1	2	every transfer moves exactly one file.	English also reads it as one file that every transfer moves.
+D001.4	PQT-DOM-001	Def	1	1	every transfer has exactly one request.
+D002.1	PQT-DOM-002	Def	1	1	every transfer has exactly two endpoints.
+D002.2	PQT-DOM-002	Def	1	1	for every transfer T, the initiator of T is an endpoint of T.
+D002.3	PQT-DOM-002	Def	1	1	for every transfer T, the responder of T is an endpoint of T.
+D002.4	PQT-DOM-002	Def	1	1	every transport address has exactly one port.	The C API's sense of endpoint.
+P002.5	PQT-DOM-002	Probe	1	1	every endpoint has exactly one port.	Two senses of endpoint; only the transport address has a port.
+D003.1	PQT-DOM-003	Def	1	1	for every transfer T, the initiator of T sends the request of T.
+D003.2	PQT-DOM-003	Def	1	1	for every transfer T, the initiator of T is a device.
+D004.1	PQT-DOM-004	Def	1	1	for every transfer T, the responder of T receives the request of T.
+D004.2	PQT-DOM-004	Def	1	1	for every transfer T, the responder of T is a server.
+D005.1	PQT-DOM-005	Def	1	1	for every read T, the sender of T is the responder of T.
+D005.2	PQT-DOM-005	Def	1	1	for every write T, the sender of T is the initiator of T.
+D006.1	PQT-DOM-006	Def	1	1	for every read T, the receiver of T is the initiator of T.
+D006.2	PQT-DOM-006	Def	1	1	for every write T, the receiver of T is the responder of T.
+D007.1	PQT-DOM-007	Def	1	1	for every transfer T, the request of T goes to port 69.
+D007.2	PQT-DOM-007	Def	1	1	for every transfer T, the responder TID of T is not port 69.	The responder answers from a fresh TID.
+D008.1	PQT-DOM-008	Def	1	1	every request has exactly one filename.
+D008.2	PQT-DOM-008	Def	1	1	every request has exactly one mode.
+D008.3	PQT-DOM-008	Def	1	1	every RRQ is a request.
+D008.4	PQT-DOM-008	Def	1	1	every WRQ is a request.
+F008.5	PQT-DOM-008	Finding	0	0	every RRQ is a read.	"opcode 1 (RRQ, a read)": a request is a packet, a read a transfer.
+D008.6	PQT-DOM-008	Def	1	1	for every read T, the request of T is an RRQ.	The rewording: the request of a read is an RRQ.
+D009.1	PQT-DOM-009	Def	1	2	every DATA carries exactly one block.
+F009.2	PQT-DOM-009	Finding	0	0	for every transfer T, every full block of T is the blksize of T.	"A full block is exactly the agreed blksize": octets equated with a number.
+D009.3	PQT-DOM-009	Def	1	1	for every transfer T, for every block B, B is a full block of T only if the length of B is the blksize of T.	The rewording: the full block's length is the blksize.
+D010.1	PQT-DOM-010	Def	1	1	every DATA has exactly one block number.
+D010.2	PQT-DOM-010	Def	1	1	every ACK has exactly one block number.
+D010.3	PQT-DOM-010	Def	1	1	for every DATA P, the block number of P is at least 1.
+D011.1	PQT-DOM-011	Def	1	1	every profile serves octet.	"Every profile of this design serves octet only."
+P011.2	PQT-DOM-011	Probe	0	0	every direction is a mode.	The ICD never calls direction a mode; the sorts make it unsayable.
+D012.1	PQT-DOM-012	Def	1	1	every transfer has exactly one direction.
+D012.2	PQT-DOM-012	Def	1	1	every firmware update is a read.
+D013.1	PQT-DOM-013	Def	1	1	every packet has exactly one opcode.
+D013.2	PQT-DOM-013	Def	1	2	every datagram carries exactly one packet.
+D014.1	PQT-DOM-014	Def	1	1	every ERROR has exactly one error code.
+D015.1	PQT-DOM-015	Def	1	2	no malformed datagram decodes to a packet.
+D016.1	PQT-DOM-016	Def	1	1	every option has exactly one name and has exactly one value.
+D017.1	PQT-DOM-017	Def	1	2	no ERROR refuses an option.	"ERROR 8 refuses a whole request or a whole OACK, never one option."
+D017.2	PQT-DOM-017	Def	1	1	every transfer has exactly one set of agreed parameters.
+D018.1	PQT-DOM-018	Def	1	2	every OACK accepts at least one option.	accepts has three senses; the OACK's is the packet's.
+D018.2	PQT-DOM-018	Def	1	1	no OACK has a tag.
+D019.1	PQT-DOM-019	Def	1	1	for every transfer T, the blksize of T is at least 8.
+D020.1	PQT-DOM-020	Def	1	1	every transfer has at most one outstanding packet.
+F021.1	PQT-DOM-021	Finding	0	0	every final block is a DATA.	"final block": final is said of DATA, block of octets.
+D021.2	PQT-DOM-021	Def	1	1	every DATA that carries an empty block is final.
+D022.1	PQT-DOM-022	Def	1	2	every retransmission resends exactly one packet.
+D023.1	PQT-DOM-023	Def	1	1	every endpoint has exactly one retransmission timeout.	Two senses of endpoint; only the party has a timeout.
+D024.1	PQT-DOM-024	Def	1	1	every timer event has exactly one generation.
+D025.1	PQT-DOM-025	Def	1	2	every dally follows exactly one final ACK.
+D026.1	PQT-DOM-026	Def	1	1	every handshake has exactly one outcome.	outcome has two senses, a transfer's and an exchange's.
+F026.2	PQT-DOM-026	Finding	1	1	for every transfer T, the outcome of T is abandoned only if the endpoint of T gives up.	"Abandoned: this endpoint gave up": the endpoint of a transfer is not one.
+D026.2	PQT-DOM-026	Def	1	1	for every transfer T, the outcome of T is abandoned only if an endpoint of T gives up.	The rewording: an endpoint, of the two.
+D027.1	PQT-DOM-027	Def	1	1	no trust anchor is secret.
+D027.2	PQT-DOM-027	Def	1	2	no protocol exchange changes a trust anchor.
+D028.1	PQT-DOM-028	Def	1	2	every encapsulation yields exactly one ciphertext.
+D028.2	PQT-DOM-028	Def	1	2	every encapsulation yields exactly one shared secret.
+D029.1	PQT-DOM-029	Def	1	2	every handshake establishes exactly one session.
+D029.2	PQT-DOM-029	Def	1	1	every handshake authenticates the server.
+D029.3	PQT-DOM-029	Def	1	1	no handshake authenticates the device.
+D030.1	PQT-DOM-030	Def	1	1	every handshake has exactly one transcript hash.
+D031.1	PQT-DOM-031	Def	1	1	every session has exactly one session id.
+D031.2	PQT-DOM-031	Def	1	1	every session has exactly one session key.
+D032.1	PQT-DOM-032	Def	1	1	no session id is secret.	secret has two senses, a key's and a session id's.
+F033.1	PQT-DOM-033	Finding	1	1	every exchange that authenticates the server is a key confirmation.	"It is the only thing that authenticates the server."
+D033.2	PQT-DOM-033	Def	1	1	every key confirmation authenticates the server.
+D033.3	PQT-DOM-033	Def	1	1	no handshake is a key confirmation.
+D034.1	PQT-DOM-034	Def	1	1	every authenticated transfer has exactly one transfer nonce.
+D035.1	PQT-DOM-035	Def	1	1	every authenticated transfer has exactly one transfer binding.
+D036.1	PQT-DOM-036	Def	1	1	every authenticated transfer has exactly one data key.
+D036.2	PQT-DOM-036	Def	1	1	every authenticated transfer has exactly one ACK key.
+D037.1	PQT-DOM-037	Def	1	1	every ADATA has exactly one tag.
+D037.2	PQT-DOM-037	Def	1	1	every AACK has exactly one tag.
+D038.1	PQT-DOM-038	Def	1	1	no ADATA is encrypted.
+D038.2	PQT-DOM-038	Def	1	1	no AACK is encrypted.
+D039.1	PQT-DOM-039	Def	1	1	for every authenticated transfer T, the set of agreed parameters of T accepts pqsid.
+D040.1	PQT-DOM-040	Def	1	1	every transfer that moves a protected file is authenticated.	The object inside the relative clause cannot take scope outside it.
+D041.1	PQT-DOM-041	Def	1	1	every firmware container has exactly one header.
+D041.2	PQT-DOM-041	Def	1	1	every firmware container has exactly one signature.
+D042.1	PQT-DOM-042	Def	1	1	every image has exactly one device class.
+D043.1	PQT-DOM-043	Def	1	1	for every image I, the device accepts I only if the version of I is greater than the version of the running image of the device.
+D044.1	PQT-DOM-044	Def	1	1	for every image I, the device accepts I only if the epoch of I is at least the rollback floor of the device.
+F045.1	PQT-DOM-045	Finding	0	0	the rollback floor of the device is an epoch that the device accepts.	"The lowest security epoch a device accepts": a device accepts images.
+D045.2	PQT-DOM-045	Def	1	1	the device has exactly one rollback floor.
+F045.3	PQT-DOM-045	Finding	0	0	the rollback floor of the device is an epoch that the device boots.	"The lowest security epoch a device accepts or boots": a device boots slots.
+D046.1	PQT-DOM-046	Def	1	1	every image has exactly one acceptance verdict.
+D047.1	PQT-DOM-047	Def	1	2	every slot holds at most one container.
+D047.2	PQT-DOM-047	Def	1	1	the device has exactly two slots.
+D048.1	PQT-DOM-048	Def	1	1	the update agent does not write the active slot of the device.
+P048.2	PQT-DOM-048	Probe	1	1	the active slot of the device is a slot that holds an image that the device boots.	Two attachments of the last relative clause; the sorts keep the slot's.
+D049.1	PQT-DOM-049	Def	1	1	the device has at most one pending slot.
+D050.1	PQT-DOM-050	Def	1	1	every boot control record has exactly two copies.
+D050.2	PQT-DOM-050	Def	1	1	every copy has exactly one sequence number.
+D051.1	PQT-DOM-051	Def	1	1	the update agent belongs to F6.
+D052.1	PQT-DOM-052	Def	1	1	the boot selector belongs to F6.
+D052.2	PQT-DOM-052	Def	1	1	the bootloader runs the boot selector.
+D053.1	PQT-DOM-053	Def	1	2	every trial boot boots the pending slot of the device.	The pending slot is described, in Russell's way: there must be one.
+D054.1	PQT-DOM-054	Def	1	1	every commit raises the rollback floor of the device.
+D055.1	PQT-DOM-055	Def	1	2	no recovery boots a slot.
+F055.2	PQT-DOM-055	Finding	0	0	no valid slot is at least the rollback floor of the device.	"no valid slot is at or above the floor": a slot is not a number.
+D056.1	PQT-DOM-056	Def	1	2	every part is realized by at least one component.	English also reads it as one component that realizes every part.
+D057.1	PQT-DOM-057	Def	1	2	every component that realizes a part reports exactly one name.
+D058.1	PQT-DOM-058	Def	1	1	the crypto provider is a substrate element.
+D058.2	PQT-DOM-058	Def	1	1	every driver is a substrate element.
+D059.1	PQT-DOM-059	Def	1	1	the device driver is not the server driver.
+D060.1	PQT-DOM-060	Def	1	1	every PQ part calls the crypto provider.
+D061.1	PQT-DOM-061	Def	1	2	every step takes exactly one event.
+D061.2	PQT-DOM-061	Def	1	2	every step calls exactly one part.
+D062.1	PQT-DOM-062	Def	1	2	every trace runs exactly one part.
+D062.2	PQT-DOM-062	Def	1	1	every trace has exactly one verdict.
+D063.1	PQT-DOM-063	Def	1	2	no step changes a build parameter.
+D064.1	PQT-DOM-064	Def	1	1	every requirement has at most one feature.
+D065.1	PQT-DOM-065	Def	1	1	every profile has exactly one conformance claim.
+D065.2	PQT-DOM-065	Def	1	2	every profile composes at least one part.

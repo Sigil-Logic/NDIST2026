@@ -1,0 +1,3 @@
+*.gfo
+__pycache__/
+tlg/.lake/
