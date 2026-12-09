@@ -157,6 +157,7 @@ abstract DomainLex = DomainCat ** {
     noun_firmware_container__Image : CN Image ;  -- PQT-DOM-041
     noun_container__Image : CN Image ;  -- PQT-DOM-047
     noun_slot__Slot : CN Slot ;  -- PQT-DOM-047
+    adj_valid__Slot : Adj Slot ;  -- PQT-DOM-050
     noun_boot_control_record__Record : CN Record ;  -- PQT-DOM-050
     noun_copy__Copy : CN Copy ;  -- PQT-DOM-050
     noun_trial_boot__Activity : CN Activity ;  -- PQT-DOM-053

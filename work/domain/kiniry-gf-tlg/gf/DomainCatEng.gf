@@ -12,6 +12,7 @@ concrete DomainCatEng of DomainCat = open Prelude in {
     Det, RDet = {s : Str ; n : Number} ;
   oper
     mkCN : Str -> Str -> {s : Number => Str} = \sg,pl -> {s = table {Sg => sg ; Pl => pl}} ;
-    -- "a" or "an", by the next word's first letter
-    artA : Str = pre {"a" ; "an" / strs {"a" ; "e" ; "i" ; "o" ; "u" ; "A" ; "E" ; "I" ; "O" ; "U"}} ;
+    -- "a" or "an", by the sound the next word begins with: its first
+    -- letter, and the initialisms spoken from a consonant's name ("an RRQ")
+    artA : Str = pre {"a" ; "an" / strs {"a" ; "e" ; "i" ; "o" ; "u" ; "A" ; "E" ; "I" ; "O" ; "U" ; "RRQ"}} ;
 }

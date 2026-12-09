@@ -157,6 +157,7 @@ concrete DomainLexEng of DomainLex = DomainCatEng ** {
     noun_firmware_container__Image = mkCN ("firmware" ++ "container") ("firmware" ++ "containers") ;
     noun_container__Image = mkCN ("container") ("containers") ;
     noun_slot__Slot = mkCN ("slot") ("slots") ;
+    adj_valid__Slot = {s = "valid"} ;
     noun_boot_control_record__Record = mkCN ("boot" ++ "control" ++ "record") ("boot" ++ "control" ++ "records") ;
     noun_copy__Copy = mkCN ("copy") ("copies") ;
     noun_trial_boot__Activity = mkCN ("trial" ++ "boot") ("trial" ++ "boots") ;

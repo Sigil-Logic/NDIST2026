@@ -44,6 +44,8 @@ D008.1	PQT-DOM-008	Def	1	1	every request has exactly one filename.
 D008.2	PQT-DOM-008	Def	1	1	every request has exactly one mode.
 D008.3	PQT-DOM-008	Def	1	1	every RRQ is a request.
 D008.4	PQT-DOM-008	Def	1	1	every WRQ is a request.
+F008.5	PQT-DOM-008	Finding	0	0	every RRQ is a read.	"opcode 1 (RRQ, a read)": a request is a packet, a read a transfer.
+D008.6	PQT-DOM-008	Def	1	1	for every read T, the request of T is an RRQ.	The rewording: the request of a read is an RRQ.
 D009.1	PQT-DOM-009	Def	1	2	every DATA carries exactly one block.
 F009.2	PQT-DOM-009	Finding	0	0	for every transfer T, every full block of T is the blksize of T.	"A full block is exactly the agreed blksize": octets equated with a number.
 D009.3	PQT-DOM-009	Def	1	1	for every transfer T, for every block B, B is a full block of T only if the length of B is the blksize of T.	The rewording: the full block's length is the blksize.
@@ -105,6 +107,7 @@ D043.1	PQT-DOM-043	Def	1	1	for every image I, the device accepts I only if the v
 D044.1	PQT-DOM-044	Def	1	1	for every image I, the device accepts I only if the epoch of I is at least the rollback floor of the device.
 F045.1	PQT-DOM-045	Finding	0	0	the rollback floor of the device is an epoch that the device accepts.	"The lowest security epoch a device accepts": a device accepts images.
 D045.2	PQT-DOM-045	Def	1	1	the device has exactly one rollback floor.
+F045.3	PQT-DOM-045	Finding	0	0	the rollback floor of the device is an epoch that the device boots.	"The lowest security epoch a device accepts or boots": a device boots slots.
 D046.1	PQT-DOM-046	Def	1	1	every image has exactly one acceptance verdict.
 D047.1	PQT-DOM-047	Def	1	2	every slot holds at most one container.
 D047.2	PQT-DOM-047	Def	1	1	the device has exactly two slots.
@@ -119,6 +122,7 @@ D052.2	PQT-DOM-052	Def	1	1	the bootloader runs the boot selector.
 D053.1	PQT-DOM-053	Def	1	2	every trial boot boots the pending slot of the device.	The pending slot is described, in Russell's way: there must be one.
 D054.1	PQT-DOM-054	Def	1	1	every commit raises the rollback floor of the device.
 D055.1	PQT-DOM-055	Def	1	2	no recovery boots a slot.
+F055.2	PQT-DOM-055	Finding	0	0	no valid slot is at least the rollback floor of the device.	"no valid slot is at or above the floor": a slot is not a number.
 D056.1	PQT-DOM-056	Def	1	2	every part is realized by at least one component.	English also reads it as one component that realizes every part.
 D057.1	PQT-DOM-057	Def	1	2	every component that realizes a part reports exactly one name.
 D058.1	PQT-DOM-058	Def	1	1	the crypto provider is a substrate element.

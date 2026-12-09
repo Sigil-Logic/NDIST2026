@@ -11,7 +11,7 @@
 Layer 2 of the Digital ICD is a semi-formal domain model: 65 terms, each
 with a meaning written in English.  A formal model of it can translate
 those meanings into logic by hand.  This directory formalizes the English
-instead.  It writes the glossary's claims, with a few probes, as 112
+instead.  It writes the glossary's claims, with a few probes, as 116
 sentences of a controlled English, gives that language two grammars, and has each grammar
 read every sentence into Alloy's logic on its own:
 
@@ -27,8 +27,8 @@ they give the same readings, as Alloy formulas, character for character.
 The readings of the definitional sentences are the domain theory, and
 Alloy checks it.  All of it passes ([`RESULTS.md`](RESULTS.md)).
 
-Five sentences keep the glossary's own wording, and each is a finding.
-Three of them have no reading at all: each asks a word to be said of a
+Eight sentences keep the glossary's own wording, and each is a finding.
+Six of them have no reading at all: each asks a word to be said of a
 thing of the wrong sort, and both grammars say which word and which sorts.
 The other two read, and Alloy shows that each contradicts the rest of the
 glossary.
@@ -151,7 +151,7 @@ means one derivation and no well-sorted reading.
 **Why two.**  The grammars are independent: a dependently typed abstract
 syntax against a proof theory, Python against Lean.  What they share is
 `lexicon.tsv` and the specification of each construction's meaning.  Their
-agreement on all 112 sentences is evidence that each reading belongs to
+agreement on all 116 sentences is evidence that each reading belongs to
 the language, and is not an accident of one program.  Three deliberate
 faults, each run through `check.py`, were each caught:
 
@@ -164,7 +164,7 @@ faults, each run through `check.py`, were each caught:
 ## The ontology
 
 The 43 sorts are in `lexicon.tsv`, each with the entry that introduces it.
-The lexicon has 178 senses: 61 nouns, 35 transitive verbs, and the
+The lexicon has 179 senses: 61 nouns, 35 transitive verbs, and the
 adjectives, intransitive verbs, relational nouns, names, variables, and
 numerals.  Besides the nouns that are also relational (*a mode*, *the mode
 of a request*), ten words have senses about different sorts:
@@ -195,7 +195,8 @@ constraint.  Every constraint is a sentence, and `check.py` writes them to
 ## Findings
 
 Each finding is a sentence of the corpus that keeps the glossary's
-wording, with the sentence that rewords it.
+wording, with the sentence that rewords it where the controlled language
+can say it.
 
 **F009.2 (PQT-DOM-009): a block is not a number.**  "A full block is
 exactly the agreed blksize."  As *for every transfer T, every full block
@@ -204,6 +205,13 @@ blksize is a number.  GF: `Couldn't match expected type VP Octets against
 inferred type VP Num`.  The entry means the block's length.  D009.3: *for
 every transfer T, for every block B, B is a full block of T only if the
 length of B is the blksize of T.*
+
+**F008.5 (PQT-DOM-008): a request is not a transfer.**  "Opcode 1 (RRQ,
+a read)".  *Every RRQ is a read* has no reading: an RRQ is a packet, and
+a read is a transfer (PQT-DOM-012: "a firmware update is a read").  GF:
+`Couldn't match expected type VP Packet against inferred type VP
+Transfer`.  The entry means the request that opens a read.  D008.6: *for
+every read T, the request of T is an RRQ.*
 
 **F021.1 (PQT-DOM-021): a final block is a packet.**  The entry defines
 *final block* as "the DATA (or ADATA) whose payload is shorter than the
@@ -248,7 +256,18 @@ options, agreed parameters accept options, and a device accepts images.
 GF names all three clashes.  The entry means the epochs of the images a
 device accepts, and D044.1 says so: *for every image I, the device accepts
 I only if the epoch of I is at least the rollback floor of the device.*
-D045.2 gives the device its one floor.
+D045.2 gives the device its one floor.  F045.3 tries the entry's other
+verb: *the rollback floor of the device is an epoch that the device
+boots* has no reading either, since a device boots slots (PQT-DOM-052,
+053, 055).
+
+**F055.2 (PQT-DOM-055): a slot is not a number.**  Recovery is chosen
+when "no valid slot is at or above the floor".  As *no valid slot is at
+least the rollback floor of the device*, it has no reading: a slot is
+compared with an epoch.  GF: `Couldn't match expected type VP Slot
+against inferred type VP Num`.  The entry means the epoch PQT-DOM-050
+records for each slot, as PQT-DOM-054 says it: "if its epoch is below
+the new floor".
 
 Three probes show the sorts at work where the glossary has no error.
 
@@ -303,7 +322,7 @@ lexicon with their GF categories, and its sentences in the corpus.
 | PQT-DOM-005 | sender | - | *sender* (FRN Transfer Endpoint) | D005.1, D005.2 |
 | PQT-DOM-006 | receiver | - | *receiver* (FRN Transfer Endpoint) | D006.1, D006.2 |
 | PQT-DOM-007 | transfer identifier (TID) | Port | *port* (CN Port); *initiator TID* (FRN Transfer Port); *responder TID* (FRN Transfer Port); *port 69* (Term Port); *goes to* (V2 Packet Port) | D007.1, D007.2 |
-| PQT-DOM-008 | request (RRQ, WRQ) | Name | *request* (FRN Transfer Packet); *request* (CN Packet); *RRQ* (CN Packet); *WRQ* (CN Packet); *filename* (FRN Packet Name) | D008.1, D008.2, D008.3, D008.4 |
+| PQT-DOM-008 | request (RRQ, WRQ) | Name | *request* (FRN Transfer Packet); *request* (CN Packet); *RRQ* (CN Packet); *WRQ* (CN Packet); *filename* (FRN Packet Name) | D008.1, D008.2, D008.3, D008.4, F008.5, D008.6 |
 | PQT-DOM-009 | block | Octets | *DATA* (CN Packet); *block* (CN Octets); *full* (Adj Octets); *length* (FRN Octets Num); *full block* (RN Transfer Octets); *carries* (V2 Packet Octets) | D009.1, F009.2, D009.3 |
 | PQT-DOM-010 | block number | - | *ACK* (CN Packet); *block number* (FRN Packet Num) | D010.1, D010.2, D010.3 |
 | PQT-DOM-011 | mode | Mode | *mode* (CN Mode); *mode* (FRN Packet Mode); *octet* (Term Mode); *serves* (V2 Profile Mode) | D011.1, P011.2 |
@@ -340,17 +359,17 @@ lexicon with their GF categories, and its sentences in the corpus.
 | PQT-DOM-042 | device class | Class | *device class* (FRN Image Class) | D042.1 |
 | PQT-DOM-043 | version | - | *version* (FRN Image Num); *running image* (FRN Endpoint Image); *accepts* (V2 Endpoint Image) | D043.1 |
 | PQT-DOM-044 | security epoch | - | *epoch* (CN Num); *epoch* (FRN Image Num) | D044.1 |
-| PQT-DOM-045 | rollback floor | - | *rollback floor* (FRN Endpoint Num) | F045.1, D045.2 |
+| PQT-DOM-045 | rollback floor | - | *rollback floor* (FRN Endpoint Num) | F045.1, D045.2, F045.3 |
 | PQT-DOM-046 | acceptance verdict | Verdict | *acceptance verdict* (FRN Image Verdict) | D046.1 |
 | PQT-DOM-047 | slot | Slot | *container* (CN Image); *slot* (CN Slot); *slot* (RN Endpoint Slot); *holds* (V2 Slot Image) | D047.1, D047.2 |
 | PQT-DOM-048 | active slot | - | *active slot* (FRN Endpoint Slot); *boots* (V2 Endpoint Slot); *writes* (V2 Program Slot) | D048.1, P048.2 |
 | PQT-DOM-049 | pending slot | - | *pending slot* (RN Endpoint Slot) | D049.1 |
-| PQT-DOM-050 | boot control record (BCR) | Record, Copy | *boot control record* (CN Record); *copy* (CN Copy); *sequence number* (FRN Copy Num); *copy* (RN Record Copy) | D050.1, D050.2 |
+| PQT-DOM-050 | boot control record (BCR) | Record, Copy | *valid* (Adj Slot); *boot control record* (CN Record); *copy* (CN Copy); *sequence number* (FRN Copy Num); *copy* (RN Record Copy) | D050.1, D050.2 |
 | PQT-DOM-051 | update agent | Program | *the update agent* (Term Program); *belongs to* (V2 Program Part) | D051.1 |
 | PQT-DOM-052 | boot selector | - | *the boot selector* (Term Program); *the bootloader* (Term Program); *runs* (V2 Program Program) | D052.1, D052.2 |
 | PQT-DOM-053 | trial boot | - | *trial boot* (CN Activity); *boots* (V2 Activity Slot) | D053.1 |
 | PQT-DOM-054 | commit | - | *commit* (CN Activity); *raises* (V2 Activity Num) | D054.1 |
-| PQT-DOM-055 | recovery | - | *recovery* (CN Activity) | D055.1 |
+| PQT-DOM-055 | recovery | - | *recovery* (CN Activity) | D055.1, F055.2 |
 | PQT-DOM-056 | part | Part | *part* (CN Part); *F1* (Term Part); *F5* (Term Part); *F6* (Term Part) | D056.1 |
 | PQT-DOM-057 | component | Component | *name* (CN Name); *component* (CN Component); *is realized by* (V2 Part Component); *realizes* (V2 Component Part); *reports* (V2 Component Name) | D057.1 |
 | PQT-DOM-058 | substrate | Element | *substrate element* (CN Element) | D058.1, D058.2 |

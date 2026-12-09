@@ -196,6 +196,7 @@ noun	image	images	Image	-	-	PQT-DOM-041
 noun	firmware container	firmware containers	Image	-	-	PQT-DOM-041
 noun	container	containers	Image	-	-	PQT-DOM-047
 noun	slot	slots	Slot	-	-	PQT-DOM-047
+adj	valid	-	Slot	-	ValidSlot	PQT-DOM-050
 noun	boot control record	boot control records	Record	-	-	PQT-DOM-050
 noun	copy	copies	Copy	-	-	PQT-DOM-050
 noun	trial boot	trial boots	Activity	-	TrialBoot	PQT-DOM-053

@@ -1,8 +1,8 @@
 # Results: the domain model in GF and a type-logical grammar
 
-Run with `python3 check.py` on 2026-12-08 22:59 UTC, as `kiniry` on `Sigil.local`.  Grammatical Framework (GF) version 3.12.0; Lean (version 4.36.0, arm64-apple-darwin24.6.0, commit 611c117bfaf7b7ae1cfcf246ce6fba31e8f509e9, Release).
+Run with `python3 check.py` on 2026-12-09 13:14 UTC, as `kiniry` on `Sigil.local`.  Grammatical Framework (GF) version 3.12.0; Lean (version 4.36.0, arm64-apple-darwin24.6.0, commit 611c117bfaf7b7ae1cfcf246ce6fba31e8f509e9, Release).
 
-**All checks pass.**  65 glossary entries, each with a sense in the lexicon and a sentence in the corpus; 112 sentences (104 Def, 5 Finding, 3 Probe); GF parsed them in 0 s, the type-logical grammar read them in both modes in 1 s, and Alloy ran its 27 commands in 103 s.
+**All checks pass.**  65 glossary entries, each with a sense in the lexicon and a sentence in the corpus; 116 sentences (105 Def, 8 Finding, 3 Probe); GF parsed them in 0 s, the type-logical grammar read them in both modes in 1 s, and Alloy ran its 27 commands in 102 s.
 
 ## Alloy
 
@@ -65,6 +65,8 @@ GF: typechecked trees.  TLG: the type-logical grammar's well-sorted readings, an
 | D008.2 | Def | every request has exactly one mode. | 1 | 1 (1) | 1 | `(all x0: Packet \| (x0 in Request implies one x0.mode))` | ok |
 | D008.3 | Def | every RRQ is a request. | 1 | 1 (1) | 1 | `(all x0: Packet \| (x0 in Rrq implies x0 in Request))` | ok |
 | D008.4 | Def | every WRQ is a request. | 1 | 1 (1) | 1 | `(all x0: Packet \| (x0 in Wrq implies x0 in Request))` | ok |
+| F008.5 | Finding | every RRQ is a read. | 0 | 0 (1) | 0 | TLG: Read wants Transfer, not Packet.  GF: Couldn't match expected type VP Packet against inferred type VP Transfer. | ok |
+| D008.6 | Def | for every read T, the request of T is an RRQ. | 1 | 1 (1) | 1 | `(all T: Transfer \| (T in Read implies T.request in Rrq))` | ok |
 | D009.1 | Def | every DATA carries exactly one block. | 1 | 1 (2) | 2 | `(all x0: Packet \| (x0 in Data implies (one x1: Octets \| x0 -> x1 in carriesBlock)))` | ok |
 | F009.2 | Finding | for every transfer T, every full block of T is the blksize of T. | 0 | 0 (1) | 0 | TLG: = wants Octets, not Num.  GF: Couldn't match expected type VP Octets against inferred type VP Num. | ok |
 | D009.3 | Def | for every transfer T, for every block B, B is a full block of T only if the length of B is the blksize of T. | 1 | 1 (1) | 1 | `(all T: Transfer \| (all B: Octets \| (B in T.fullBlocks implies B.length = T.blksize)))` | ok |
@@ -126,6 +128,7 @@ GF: typechecked trees.  TLG: the type-logical grammar's well-sorted readings, an
 | D044.1 | Def | for every image I, the device accepts I only if the epoch of I is at least the rollback floor of the device. | 1 | 1 (3) | 1 | `(all I: Image \| (TheDevice -> I in acceptsImage implies I.epoch >= TheDevice.floor))` | ok |
 | F045.1 | Finding | the rollback floor of the device is an epoch that the device accepts. | 0 | 0 (3) | 0 | TLG: acceptsImage wants Image, not Num; acceptsOption wants Packet, not Endpoint; agreedAccepts wants Agreed, not Endpoint.  GF: Couldn't match expected type V2 Endpoint Num against inferred type V2 Agreed Option; Couldn't match expected type V2 Endpoint Num against inferred type V2 Endpoint Image; Couldn't match expected type V2 Endpoint Num against inferred type V2 Packet Option. | ok |
 | D045.2 | Def | the device has exactly one rollback floor. | 1 | 1 (1) | 1 | `one TheDevice.floor` | ok |
+| F045.3 | Finding | the rollback floor of the device is an epoch that the device boots. | 0 | 0 (2) | 0 | TLG: activityBoots wants Activity, not Endpoint; boots wants Slot, not Num.  GF: Couldn't match expected type V2 Endpoint Num against inferred type V2 Activity Slot; Couldn't match expected type V2 Endpoint Num against inferred type V2 Endpoint Slot. | ok |
 | D046.1 | Def | every image has exactly one acceptance verdict. | 1 | 1 (1) | 1 | `(all x0: Image \| one x0.verdict)` | ok |
 | D047.1 | Def | every slot holds at most one container. | 1 | 1 (1) | 2 | `(all x0: Slot \| (lone x1: Image \| x0 -> x1 in holds))` | ok |
 | D047.2 | Def | the device has exactly two slots. | 1 | 1 (1) | 1 | `#TheDevice.slots = 2` | ok |
@@ -140,6 +143,7 @@ GF: typechecked trees.  TLG: the type-logical grammar's well-sorted readings, an
 | D053.1 | Def | every trial boot boots the pending slot of the device. | 1 | 1 (2) | 2 | `(all x0: Activity \| (x0 in TrialBoot implies (one TheDevice.pendingSlot and x0 -> TheDevice.pendingSlot in activityBoots)))` | ok |
 | D054.1 | Def | every commit raises the rollback floor of the device. | 1 | 1 (1) | 1 | `(all x0: Activity \| (x0 in Commit implies x0 -> TheDevice.floor in raises))` | ok |
 | D055.1 | Def | no recovery boots a slot. | 1 | 1 (2) | 2 | `(no x0: Activity \| (x0 in Recovery and (some x1: Slot \| x0 -> x1 in activityBoots)))` | ok |
+| F055.2 | Finding | no valid slot is at least the rollback floor of the device. | 0 | 0 (1) | 0 | TLG: >= wants Num, not Slot.  GF: Couldn't match expected type VP Slot against inferred type VP Num. | ok |
 | D056.1 | Def | every part is realized by at least one component. | 1 | 1 (1) | 2 | `(all x0: Part \| (some x1: Component \| x1 -> x0 in realizes))` | ok |
 | D057.1 | Def | every component that realizes a part reports exactly one name. | 1 | 1 (1) | 2 | `(all x0: Component \| ((some x1: Part \| x0 -> x1 in realizes) implies (one x1: Name \| x0 -> x1 in reports)))` | ok |
 | D058.1 | Def | the crypto provider is a substrate element. | 1 | 1 (1) | 1 | `CryptoProvider in Substrate` | ok |

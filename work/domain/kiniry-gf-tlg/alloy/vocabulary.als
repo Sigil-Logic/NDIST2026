@@ -79,6 +79,7 @@ sig Secret in Key {}  -- PQT-DOM-027
 sig SecretId in SessionId {}  -- PQT-DOM-032
 sig Authenticated in Transfer {}  -- PQT-DOM-039
 sig Protected in File {}  -- PQT-DOM-040
+sig ValidSlot in Slot {}  -- PQT-DOM-050
 sig TrialBoot in Activity {}  -- PQT-DOM-053
 sig Commit in Activity {}  -- PQT-DOM-054
 sig Recovery in Activity {}  -- PQT-DOM-055

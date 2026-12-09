@@ -71,6 +71,9 @@ pred sD008_3 { (all x0: Packet | (x0 in Rrq implies x0 in Request)) }
 -- D008.4 (PQT-DOM-008, Def): every WRQ is a request.
 pred sD008_4 { (all x0: Packet | (x0 in Wrq implies x0 in Request)) }
 
+-- D008.6 (PQT-DOM-008, Def): for every read T, the request of T is an RRQ.
+pred sD008_6 { (all T: Transfer | (T in Read implies T.request in Rrq)) }
+
 -- D009.1 (PQT-DOM-009, Def): every DATA carries exactly one block.
 pred sD009_1 { (all x0: Packet | (x0 in Data implies (one x1: Octets | x0 -> x1 in carriesBlock))) }
 
@@ -350,6 +353,7 @@ pred theory {
   sD008_2
   sD008_3
   sD008_4
+  sD008_6
   sD009_1
   sD009_3
   sD010_1
