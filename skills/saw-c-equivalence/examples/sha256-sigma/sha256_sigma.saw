@@ -1,0 +1,45 @@
+// SAW proofs: the C in sha256_sigma.c equals SHA256Sigma.cry for all 32-bit inputs.
+// Traceability: SL-SAW-Vnnn are proofs; each Cryptol definition cites its FIPS 180-4 clause in SHA256Sigma.cry.
+// Assumptions: none (no llvm_precond; every override is proved earlier in this script).
+import "SHA256Sigma.cry";
+
+m <- llvm_load_module "sha256_sigma.bc";
+
+// One- and three-argument word functions: fresh 32-bit inputs, result equals the spec.
+let unary_spec f = do {
+  x <- llvm_fresh_var "x" (llvm_int 32);
+  llvm_execute_func [llvm_term x];
+  llvm_return (llvm_term {{ f x }});
+};
+let ternary_spec f = do {
+  x <- llvm_fresh_var "x" (llvm_int 32);
+  y <- llvm_fresh_var "y" (llvm_int 32);
+  z <- llvm_fresh_var "z" (llvm_int 32);
+  llvm_execute_func [llvm_term x, llvm_term y, llvm_term z];
+  llvm_return (llvm_term {{ f x y z }});
+};
+
+ch    <- llvm_verify m "sha256_ch"    [] true (ternary_spec {{ Ch }})  z3;   // SL-SAW-V001, FIPS 180-4 (4.2)
+maj   <- llvm_verify m "sha256_maj"   [] true (ternary_spec {{ Maj }}) z3;   // SL-SAW-V002, (4.3)
+bsig0 <- llvm_verify m "sha256_bsig0" [] true (unary_spec {{ BSIG0 }}) z3;   // SL-SAW-V003, (4.4)
+bsig1 <- llvm_verify m "sha256_bsig1" [] true (unary_spec {{ BSIG1 }}) z3;   // SL-SAW-V004, (4.5)
+ssig0 <- llvm_verify m "sha256_ssig0" [] true (unary_spec {{ SSIG0 }}) z3;   // SL-SAW-V005, (4.6)
+ssig1 <- llvm_verify m "sha256_ssig1" [] true (unary_spec {{ SSIG1 }}) z3;   // SL-SAW-V006, (4.7)
+
+// Compositional step: the helper specs have symbolic arguments, so one override per helper
+// covers every call site; T1 and T2 are proved without re-simulating the helpers.
+let t1_spec = do {
+  e <- llvm_fresh_var "e" (llvm_int 32);
+  f <- llvm_fresh_var "f" (llvm_int 32);
+  g <- llvm_fresh_var "g" (llvm_int 32);
+  h <- llvm_fresh_var "h" (llvm_int 32);
+  k <- llvm_fresh_var "k" (llvm_int 32);
+  w <- llvm_fresh_var "w" (llvm_int 32);
+  llvm_execute_func [llvm_term e, llvm_term f, llvm_term g, llvm_term h, llvm_term k, llvm_term w];
+  llvm_return (llvm_term {{ T1 e f g h k w }});
+};
+
+llvm_verify m "sha256_t1" [bsig1, ch]  true t1_spec z3;                     // SL-SAW-V007, §6.2.2 step 3
+llvm_verify m "sha256_t2" [bsig0, maj] true (ternary_spec {{ T2 }}) z3;     // SL-SAW-V008, §6.2.2 step 3
+
+print "sha256_sigma.c: Ch, Maj, BSIG0/1, SSIG0/1, T1, T2 match SHA256Sigma.cry for all 32-bit inputs";

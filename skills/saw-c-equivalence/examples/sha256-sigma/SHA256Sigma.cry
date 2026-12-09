@@ -1,0 +1,126 @@
+// SHA-256 logical functions, FIPS 180-4 section 4.1.2 (equations 4.2 to 4.7),
+// and the two round temporaries T1, T2 from section 6.2.2 step 3.
+module SHA256Sigma where
+
+type Word = [32]
+
+// FIPS 180-4 section 3.2: ROTR^n(x) and SHR^n(x)
+ROTR : [5] -> Word -> Word
+ROTR n x = x >>> n
+SHR : [5] -> Word -> Word
+SHR n x = x >> n
+
+Ch  : Word -> Word -> Word -> Word          // (4.2)
+Ch x y z = (x && y) ^ (~x && z)
+
+Maj : Word -> Word -> Word -> Word          // (4.3)
+Maj x y z = (x && y) ^ (x && z) ^ (y && z)
+
+BSIG0 : Word -> Word                        // (4.4) Σ0
+BSIG0 x = ROTR 2 x ^ ROTR 13 x ^ ROTR 22 x
+
+BSIG1 : Word -> Word                        // (4.5) Σ1
+BSIG1 x = ROTR 6 x ^ ROTR 11 x ^ ROTR 25 x
+
+SSIG0 : Word -> Word                        // (4.6) σ0
+SSIG0 x = ROTR 7 x ^ ROTR 18 x ^ SHR 3 x
+
+SSIG1 : Word -> Word                        // (4.7) σ1
+SSIG1 x = ROTR 17 x ^ ROTR 19 x ^ SHR 10 x
+
+// Section 6.2.2 step 3
+T1 : Word -> Word -> Word -> Word -> Word -> Word -> Word
+T1 e f g h k w = h + BSIG1 e + Ch e f g + k + w
+
+T2 : Word -> Word -> Word -> Word
+T2 a b c = BSIG0 a + Maj a b c
+
+/* ------------------------------------------------------------------
+   Validation 1: a full SHA-256 compression built on the functions above,
+   checked against the FIPS 180-4 example digest of "abc".
+   K and H0 are from section 4.2.2 and 5.3.3.
+   ------------------------------------------------------------------ */
+
+K : [64]Word
+K = [ 0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5
+    , 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174
+    , 0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da
+    , 0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967
+    , 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85
+    , 0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070
+    , 0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3
+    , 0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2 ]
+
+H0 : [8]Word
+H0 = [ 0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19 ]
+
+// Section 6.2.2 step 1: message schedule
+schedule : [16]Word -> [64]Word
+schedule M = take`{64} W
+  where W = M # [ SSIG1 (W@(t-2)) + W@(t-7) + SSIG0 (W@(t-15)) + W@(t-16) | t <- [16 ...] : [inf][8] ]
+
+// Step 3: one round
+round : [8]Word -> (Word, Word) -> [8]Word
+round [a,b,c,d,e,f,g,h] (k, w) = [t1 + t2, a, b, c, d + t1, e, f, g]
+  where t1 = T1 e f g h k w
+        t2 = T2 a b c
+
+compress : [8]Word -> [16]Word -> [8]Word
+compress H M = zipWith (+) H (states ! 0)
+  where states = scanl round H (zip K (schedule M))
+
+// "abc" padded to one 512-bit block (section 5.1.1)
+abc_block : [16]Word
+abc_block = [0x61626380] # zero # [0x00000018]
+
+// FIPS 180-4 example (NIST "SHA256.pdf"), also the well-known digest of "abc"
+// SL-SAW-P001 validates Ch, Maj, all four sigmas, T1, T2: FIPS 180-4 example digest of "abc"
+property fips_abc_digest =
+  join (compress H0 abc_block) == 0xba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad
+
+// The first-round temporaries for "abc": after round 0 the example shows a = 5d6aebcd, e = fa2a4622,
+// so T1 = e' - d and T2 = a' - T1.
+// SL-SAW-P002 validates T1, T2: the FIPS 180-4 example's state after round 0
+property fips_abc_round0 =
+  T1 0x510e527f 0x9b05688c 0x1f83d9ab 0x5be0cd19 0x428a2f98 0x61626380 == 0xfa2a4622 - 0xa54ff53a
+  /\ T2 0x6a09e667 0xbb67ae85 0x3c6ef372 + T1 0x510e527f 0x9b05688c 0x1f83d9ab 0x5be0cd19 0x428a2f98 0x61626380 == 0x5d6aebcd
+
+/* ------------------------------------------------------------------
+   Validation 2: algebraic laws and second formulations (proved for all inputs).
+   ------------------------------------------------------------------ */
+
+// Ch chooses y where x is 1 and z where x is 0, bit by bit
+// SL-SAW-P003 to P005: Ch is bitwise select (FIPS 180-4 §4.1.2 eq. 4.2)
+property ch_select x y z = Ch x y z == [ if xi then yi else zi | xi <- x | yi <- y | zi <- z ]
+property ch_ones y z = Ch (~0) y z == y
+property ch_zero y z = Ch 0 y z == z
+// Maj is bitwise majority
+// SL-SAW-P006 to P008: Maj is bitwise majority, hence symmetric and idempotent
+property maj_majority x y z =
+  Maj x y z == [ (xi && yi) || (xi && zi) || (yi && zi) | xi <- x | yi <- y | zi <- z ]
+property maj_symmetric x y z = Maj x y z == Maj y x z /\ Maj x y z == Maj x z y
+property maj_idem x z = Maj x x z == x
+
+// Rotation written with shifts, the way C code does it
+rotr_shift : [5] -> Word -> Word
+rotr_shift n x = (x >> n) || (x << ((32 - zext n) : [6]))
+// SL-SAW-P009, P010: Σ0, Σ1 equal the shift-and-or form of ROTR (FIPS 180-4 §3.2)
+property bsig0_alt x = BSIG0 x == rotr_shift 2 x ^ rotr_shift 13 x ^ rotr_shift 22 x
+property bsig1_alt x = BSIG1 x == rotr_shift 6 x ^ rotr_shift 11 x ^ rotr_shift 25 x
+
+// Linear over GF(2): each sigma is determined by its images of the 32 unit vectors
+// SL-SAW-P011: each sigma is GF(2)-linear
+property sigma_linear x y =
+  BSIG0 (x ^ y) == BSIG0 x ^ BSIG0 y /\ BSIG1 (x ^ y) == BSIG1 x ^ BSIG1 y
+  /\ SSIG0 (x ^ y) == SSIG0 x ^ SSIG0 y /\ SSIG1 (x ^ y) == SSIG1 x ^ SSIG1 y
+
+// Unit vector images, read off the rotation/shift amounts: bit 0 (LSB) goes to
+// bits 32-n for each rotation; for SSIG the SHR term drops it.
+// SL-SAW-P012: the image of bit 0 (and bit 31) fixes each rotation and shift amount
+property sigma_unit =
+  BSIG0 1 == (1 <<< 30) ^ (1 <<< 19) ^ (1 <<< 10)
+  /\ BSIG1 1 == (1 <<< 26) ^ (1 <<< 21) ^ (1 <<< 7)
+  /\ SSIG0 1 == (1 <<< 25) ^ (1 <<< 14)
+  /\ SSIG1 1 == (1 <<< 15) ^ (1 <<< 13)
+  /\ SSIG0 0x80000000 == 0x01000000 ^ 0x00002000 ^ 0x10000000
+  /\ SSIG1 0x80000000 == 0x00004000 ^ 0x00001000 ^ 0x00200000
