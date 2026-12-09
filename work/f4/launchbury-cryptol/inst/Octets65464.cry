@@ -1,0 +1,24 @@
+/*
+ * The F4 model's parameters at the protocol's size, for running traces: a payload is 65,464 octets
+ * (PQT_BLKSIZE_RFC_MAX), zero-padded beyond its length, and `mac` is a stand-in so that the
+ * traces' MAC terms have values.  The stand-in (FNV-1a, widened to 32 octets) is not a MAC; no
+ * proof uses it.
+ */
+module Octets65464 where
+
+type MaxP = 65464
+type Payload = [MaxP][8]
+
+mac : [32][8] -> [16] -> [16] -> Payload -> [32][8]
+mac k b n p = split (h0 # h1 # h2 # h3)
+  where
+    msg   = k # split`{2} b # split`{2} n
+    h     = foldl fnv 0xcbf29ce484222325 (msg # p)
+    h0    = fin h 0x9e3779b97f4a7c15
+    h1    = fin h 0xc2b2ae3d27d4eb4f
+    h2    = fin h 0x165667b19e3779f9
+    h3    = fin h 0x27d4eb2f165667c5
+    fnv : [64] -> [8] -> [64]
+    fnv a x = (a ^ zext x) * 0x00000100000001b3
+    fin : [64] -> [64] -> [64]
+    fin a c = ((a ^ c) * 0xff51afd7ed558ccd) ^ ((a ^ c) >> 29)
