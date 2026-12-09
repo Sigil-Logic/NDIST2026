@@ -1,0 +1,9 @@
+# ACL2 build outputs
+*.cert
+*.cert.out
+*.fasl
+*.port
+*.lx64fsl
+*@useless-runes.lsp
+.sys/
+Makefile-tmp
