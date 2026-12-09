@@ -1,0 +1,21 @@
+/*
+ * Glue between the Rust logic's results and the model's (F4.cry, a monomorphic copy that run.sh
+ * makes with Payload = [N][8] and a placeholder `mac` the proofs leave uninterpreted).
+ */
+module F4Saw where
+
+import F4
+import F4 as M
+
+// The packet the Rust logic's (action, op, tag) describes, built from the input packet p
+// (src/logic.rs: A_NONE, A_SAME, A_RETAG).  The C layer builds the same packet (lib.rs, render).
+render : Packet -> [8] -> [16] -> Tag -> Packet
+render p a o t = if a == 0 then noPacket else if a == 1 then p else { p | op = o, tag = t }
+
+// A packet with payload length plen = the payload's size (SL-CRY-A002: F2 guarantees it).
+packet : [16] -> [16] -> Payload -> Tag -> [64] -> Packet
+packet o b pay t body = { op = o, block = b, plen = length pay, payload = pay, tag = t, body = body }
+
+// The Rust result agrees with the model's: same status and verdict, and the same packet.
+agrees : M::Result -> Packet -> [8] -> [8] -> [8] -> [16] -> Tag -> Bit
+agrees r p st v a o t = r.status == st /\ r.verdict == v /\ render p a o t == r.pkt

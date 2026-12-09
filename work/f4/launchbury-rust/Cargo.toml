@@ -1,0 +1,26 @@
+[package]
+name = "pqt-integrity"
+version = "0.1.0"
+edition = "2021"
+description = "PQ-TFTP part F4, the per-block integrity layer, in Rust behind the C ABI of pqt_integrity.h"
+license = "CC-BY-NC-SA-4.0"
+publish = false
+
+[lib]
+name = "pqt_integrity"
+# staticlib: links into a C composition; rlib: lets `cargo test` call the exported functions.
+crate-type = ["staticlib", "rlib"]
+
+[dependencies]
+
+[dev-dependencies]
+proptest = "1"
+serde_json = "1"
+
+# 07-c-api §4: no panic may cross the boundary.  The code has no panicking path that we know
+# of; if one is reached anyway, the process aborts rather than unwinding into C.
+[profile.dev]
+panic = "abort"
+
+[profile.release]
+panic = "abort"

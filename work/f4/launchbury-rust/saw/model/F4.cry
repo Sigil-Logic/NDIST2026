@@ -1,0 +1,149 @@
+/*
+ * F4, the per-block integrity layer of PQ-TFTP, as a Cryptol model.
+ *
+ * Sources: pq-tftp/icd/03-requirements.md PQT-REQ-401..407 and 311; 06-design.md D-F4-1..3;
+ * c-api/include/pqtftp/pqt_integrity.h.  Every definition cites the clause it models.
+ * Traceability identifiers: SL-CRY-Dnnn (a definition), SL-CRY-Mnnn (a modeling decision the
+ * sources leave open).  Properties are in F4Props.cry, assumptions in README.md.
+ *
+ * Parameters (F4Params.cry): the payload type, which is abstract, and the MAC.  inst/ holds the
+ * instantiation with 65,464-octet payloads and a stand-in MAC, used to run the traces; run.sh makes
+ * the small instantiations the proofs use.
+ *
+ * Abstraction.  F4 sees decoded packets, not octets (decoding is F2's).  A packet is the
+ * fields F4 reads: opcode, block, payload, tag.  The contents of every other packet (ERROR,
+ * OACK, requests, the handshake's) are one opaque value, `body`, because F4 passes them on
+ * unchanged and never reads them (D-F4-2).  The payload itself is abstract, and the MAC is a
+ * parameter that every proof leaves uninterpreted (SAW, w4_unint_bitwuzla ["mac"]), so each
+ * property holds for every MAC.
+ */
+module F4 where
+
+import interface F4Params
+
+// ---------------------------------------------------------------- sizes (pqt_codec.h, pqt_crypto.h)
+
+// SL-CRY-D001: Payload, the payload, is a parameter (F4Params.cry): 65,464 octets at most in the
+// protocol (PQT_BLKSIZE_RFC_MAX, RFC 2348), abstract here.
+type Key  = [32][8]        // SL-CRY-D002: PQT_KEY_LEN
+type Tag  = [32][8]        // SL-CRY-D003: PQT_TAG_LEN
+
+// ---------------------------------------------------------------- opcodes (pqt_codec.h)
+
+OP_RRQ, OP_WRQ, OP_DATA, OP_ACK, OP_ERROR, OP_OACK, OP_ADATA, OP_AACK : [16]
+OP_RRQ   = 1
+OP_WRQ   = 2
+OP_DATA  = 3
+OP_ACK   = 4
+OP_ERROR = 5
+OP_OACK  = 6
+OP_ADATA = 0x4144          // "AD"
+OP_AACK  = 0x4141          // "AA"
+
+// ---------------------------------------------------------------- results (pqt_common.h, pqt_integrity.h)
+
+ST_OK, ST_E_INVALID_ARGUMENT, ST_E_STATE : [8]
+ST_OK                 = 0
+ST_E_INVALID_ARGUMENT = 1
+ST_E_STATE            = 3
+
+V_NONE, V_PASS, V_DROP, V_ABORT : [8]
+V_NONE  = 0                // no verdict: wrap, or a call refused with E_STATE
+V_PASS  = 1                // deliver the packet to F1
+V_DROP  = 2                // discard silently (PQT-REQ-403)
+V_ABORT = 3                // give F1 CANCEL(2) (PQT-REQ-404)
+
+// ---------------------------------------------------------------- packets
+
+// SL-CRY-D004: the fields of pqt_packet F4 reads.  `plen` is the payload's length, which the tag
+// covers (through mac's third argument); F2 guarantees it matches the payload (SL-CRY-A002).
+type Packet = { op : [16], block : [16], plen : [16], payload : Payload, tag : Tag, body : [64] }
+
+noPacket : Packet          // an empty output (a call returning anything but PASS or a wrapped packet)
+noPacket = zero
+
+// SL-CRY-D005, D006: removed.  The well-formedness predicate on octets and the stand-in MAC moved
+// to inst/Octets65464.cry, the trace instantiation; the model no longer sees octets.
+
+// ---------------------------------------------------------------- state
+
+// SL-CRY-D007: one F4 instance (one transfer).  `fails` counts drops (D-F4-2).
+type State = { kdata : Key, kack : Key, maxf : [8], fails : [8], aborted : Bit, wiped : Bit }
+
+type Result = { st : State, status : [8], verdict : [8], pkt : Packet }
+
+live : State -> Bit
+live s = ~ s.aborted /\ ~ s.wiped
+
+refused : State -> Result
+refused s = { st = s, status = ST_E_STATE, verdict = V_NONE, pkt = noPacket }
+
+// ---------------------------------------------------------------- operations
+
+// SL-CRY-D008: pqt_integ_init.  Keys are copied; the count starts at zero.
+// SL-CRY-M001: auth_failure_max = 0 is refused with E_INVALID_ARGUMENT.  The sources do not say
+// what 0 means: "the failure that brings the count to auth_failure_max" (D-F4-2) never happens,
+// so read literally F4 would never abort.  Filed as an ICD question; see README.md.
+// SL-CRY-M002: auth_failure_max above PQT-PAR-07 (8) is refused the same way.  PQT-PAR-07 is a
+// ceiling, and a request above a ceiling other than blksize is refused (04-product-line.md, Binding).
+// A refused init creates no instance (07-c-api §4), so the state it returns holds no keys
+// (PQT-REQ-311): both are zero, and the state takes no calls.
+// PQT-PAR-07, tolerated authentication failures: a ceiling, reference value 8.
+PQT_PAR_07 : [8]
+PQT_PAR_07 = 8
+
+init : Key -> Key -> [8] -> ([8], State)
+init kd ka m =
+  if m == 0 \/ m > PQT_PAR_07 then (ST_E_INVALID_ARGUMENT,
+                  { kdata = zero, kack = zero, maxf = 0, fails = 0, aborted = False, wiped = True })
+  else (ST_OK, { kdata = kd, kack = ka, maxf = m, fails = 0, aborted = False, wiped = False })
+
+// SL-CRY-D009: pqt_integ_wrap (D-F4-1, PQT-REQ-401, PQT-REQ-402).  DATA becomes ADATA tagged
+// under the data key over block and payload; ACK becomes AACK tagged under the ACK key over the
+// block; every other packet goes out unchanged.  Refused after ABORT or wipe (D-F4-2, 07-c-api §8).
+wrap : State -> Packet -> Result
+wrap s p =
+  if ~ live s then refused s
+  else { st = s, status = ST_OK, verdict = V_NONE, pkt = out }
+  where
+    out = if p.op == OP_DATA then { p | op = OP_ADATA, tag = mac s.kdata p.block p.plen p.payload }
+          else if p.op == OP_ACK then { p | op = OP_AACK, tag = mac s.kack p.block 0 zero }
+          else p
+
+// SL-CRY-D010: one failure (D-F4-2): count it; the failure that brings the count to
+// auth_failure_max is ABORT, every earlier one DROP.  No packet reaches F1 (PQT-REQ-403).
+failure : State -> Result
+failure s = { st = { s | fails = f, aborted = f == s.maxf }, status = ST_OK,
+              verdict = if f == s.maxf then V_ABORT else V_DROP, pkt = noPacket }
+  where f = s.fails + 1
+
+// SL-CRY-D011: pqt_integ_unwrap (D-F4-2, PQT-REQ-401..403).
+//   ADATA, AACK whose tag verifies -> PASS, the DATA or ACK inside (same block and payload)
+//   ADATA, AACK whose tag fails    -> a failure
+//   plain DATA or ACK              -> a failure (PQT-REQ-309: a forgery or a downgrade)
+//   anything else                  -> PASS unchanged, not counted
+// The tag comparison is equality; that it takes constant time (PQT-REQ-406) is the provider's
+// mac_verify obligation and is not expressible here.
+unwrap : State -> Packet -> Result
+unwrap s p =
+  if ~ live s then refused s
+  else if p.op == OP_ADATA then
+    (if p.tag == mac s.kdata p.block p.plen p.payload
+       then pass { p | op = OP_DATA, tag = zero } else failure s)
+  else if p.op == OP_AACK then
+    (if p.tag == mac s.kack p.block 0 zero
+       then pass { p | op = OP_ACK, tag = zero } else failure s)
+  else if p.op == OP_DATA \/ p.op == OP_ACK then failure s
+  else pass p
+  where pass q = { st = s, status = ST_OK, verdict = V_PASS, pkt = q }
+
+// SL-CRY-D012: pqt_integ_note_malformed (D-F4-2): a datagram from the bound peer that failed to
+// decode is a failure.
+noteMalformed : State -> Result
+noteMalformed s = if ~ live s then refused s else failure s
+
+// SL-CRY-D013: pqt_integ_wipe (PQT-REQ-311, 07-c-api §8).  Overwrites both keys; afterward every
+// call but another wipe is refused; a second wipe changes nothing.  It is void, so it also runs
+// after ABORT, when the driver wipes at DONE.
+wipe : State -> State
+wipe s = { s | kdata = zero, kack = zero, wiped = True }

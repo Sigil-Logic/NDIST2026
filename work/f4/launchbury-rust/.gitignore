@@ -1,0 +1,5 @@
+target/
+judge.log
+saw/*.linked-mir.json
+saw/*.mir
+saw/*.rlib
