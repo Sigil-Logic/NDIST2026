@@ -1,0 +1,193 @@
+// Proves the Rust F4 logic (src/logic.rs, through the harness f4_saw.rs) equal to the Cryptol
+// model, function by function, with the MAC uninterpreted.  run.sh sets `N` (payload octets) and
+// `MIR` (the absolute path of the MIR JSON it compiled from src/logic.rs).
+// The provider's operations are assumed specifications stated with the model's `mac`
+// (SL-RS-A001): mac_data and mac_ack return the tag the model computes; verify_* returns 1 exactly
+// when the tag equals it; wipe zeroes the key.
+
+m <- mir_load_module MIR;  // set by run.sh: the MIR it just compiled
+
+let key = mir_array 32 mir_u8;
+let state_adt = mir_find_adt m "f4_saw::logic::State" [];
+let out_adt = mir_find_adt m "f4_saw::logic::Out" [];
+let mac_adt = mir_find_adt m "f4_saw::SawMac" [];
+let state_ty = mir_adt state_adt;
+
+let fresh_state = do {
+  kd <- mir_fresh_var "kdata" key;
+  ka <- mir_fresh_var "kack" key;
+  mx <- mir_fresh_var "maxf" mir_u8;
+  fs <- mir_fresh_var "fails" mir_u8;
+  ab <- mir_fresh_var "aborted" mir_bool;
+  wp <- mir_fresh_var "wiped" mir_bool;
+  return {{ { kdata = kd, kack = ka, maxf = mx, fails = fs, aborted = ab, wiped = wp } : State }};
+};
+
+let state_val s = mir_struct_value state_adt
+  [mir_term {{ s.kdata }}, mir_term {{ s.kack }}, mir_term {{ s.maxf }}, mir_term {{ s.fails }},
+   mir_term {{ s.aborted }}, mir_term {{ s.wiped }}];
+
+// A slice of n fresh octets, and its contents.
+let fresh_slice name n = do {
+  v <- mir_fresh_var name (mir_array n mir_u8);
+  r <- mir_alloc (mir_array n mir_u8);
+  mir_points_to r (mir_term v);
+  return (v, mir_slice_value r);
+};
+
+let fresh_key_ref name = do {
+  k <- mir_fresh_var name key;
+  r <- mir_alloc key;
+  mir_points_to r (mir_term k);
+  return (k, r);
+};
+
+let self_ref = do {
+  r <- mir_alloc (mir_adt mac_adt);
+  mir_points_to r (mir_struct_value mac_adt []);
+  return r;
+};
+
+// The function's Out, bound to fresh names so the postcondition can relate it to the model.
+let fresh_out = do {
+  st <- mir_fresh_var "status" mir_u8;
+  v <- mir_fresh_var "verdict" mir_u8;
+  a <- mir_fresh_var "action" mir_u8;
+  o <- mir_fresh_var "op" mir_u16;
+  t <- mir_fresh_var "tag" key;
+  mir_return (mir_struct_value out_adt [mir_term st, mir_term v, mir_term a, mir_term o, mir_term t]);
+  return (st, v, a, o, t);
+};
+
+// ------------------------------------------------------------ the provider (assumed, SL-RS-A001)
+
+let mac_data_spec = do {
+  self <- self_ref;
+  (k, kr) <- fresh_key_ref "k";
+  b <- mir_fresh_var "b" mir_u16;
+  (p, ps) <- fresh_slice "p" N;
+  out <- mir_alloc_mut key;
+  mir_execute_func [self, kr, mir_term b, ps, out];
+  mir_points_to out (mir_term {{ mac k b (length p) p }});
+  mir_return (mir_term {{ True }});
+};
+
+let mac_ack_spec = do {
+  self <- self_ref;
+  (k, kr) <- fresh_key_ref "k";
+  b <- mir_fresh_var "b" mir_u16;
+  out <- mir_alloc_mut key;
+  mir_execute_func [self, kr, mir_term b, out];
+  mir_points_to out (mir_term {{ mac k b 0 zero }});
+  mir_return (mir_term {{ True }});
+};
+
+let verify_data_spec = do {
+  self <- self_ref;
+  (k, kr) <- fresh_key_ref "k";
+  b <- mir_fresh_var "b" mir_u16;
+  (p, ps) <- fresh_slice "p" N;
+  (t, ts) <- fresh_slice "t" 32;
+  mir_execute_func [self, kr, mir_term b, ps, ts];
+  mir_return (mir_term {{ if t == mac k b (length p) p then 1 else 0 : [8] }});
+};
+
+let verify_ack_spec = do {
+  self <- self_ref;
+  (k, kr) <- fresh_key_ref "k";
+  b <- mir_fresh_var "b" mir_u16;
+  (t, ts) <- fresh_slice "t" 32;
+  mir_execute_func [self, kr, mir_term b, ts];
+  mir_return (mir_term {{ if t == mac k b 0 zero then 1 else 0 : [8] }});
+};
+
+let wipe_key_spec = do {
+  self <- self_ref;
+  k <- mir_fresh_var "k" key;
+  kr <- mir_alloc_mut key;
+  mir_points_to kr (mir_term k);
+  mir_execute_func [self, kr];
+  mir_points_to kr (mir_term {{ zero : [32][8] }});
+};
+
+mac_data_ov <- mir_unsafe_assume_spec m "f4_saw::{impl#0}::mac_data" mac_data_spec;
+mac_ack_ov <- mir_unsafe_assume_spec m "f4_saw::{impl#0}::mac_ack" mac_ack_spec;
+verify_data_ov <- mir_unsafe_assume_spec m "f4_saw::{impl#0}::verify_data" verify_data_spec;
+verify_ack_ov <- mir_unsafe_assume_spec m "f4_saw::{impl#0}::verify_ack" verify_ack_spec;
+wipe_key_ov <- mir_unsafe_assume_spec m "f4_saw::{impl#0}::wipe" wipe_key_spec;
+let ovs = [mac_data_ov, mac_ack_ov, verify_data_ov, verify_ack_ov, wipe_key_ov];
+
+let tactic = w4_unint_bitwuzla ["mac"];
+
+// ------------------------------------------------------------ the logic equals the model
+
+// SL-RS-E008: logic::init = F4::init (status and state).
+let init_spec = do {
+  (kd, kdr) <- fresh_key_ref "kd";
+  (ka, kar) <- fresh_key_ref "ka";
+  mx <- mir_fresh_var "m" mir_u8;
+  mir_execute_func [kdr, kar, mir_term mx];
+  mir_return (mir_tuple_value [mir_term {{ (init kd ka mx).0 }}, state_val {{ (init kd ka mx).1 }}]);
+};
+
+// SL-RS-E009: logic::wrap = F4::wrap (status, verdict, packet; the state is unchanged).
+let wrap_spec = do {
+  s <- fresh_state;
+  sr <- mir_alloc state_ty;
+  mir_points_to sr (state_val s);
+  o <- mir_fresh_var "op" mir_u16;
+  b <- mir_fresh_var "block" mir_u16;
+  (pay, ps) <- fresh_slice "payload" N;
+  tin <- mir_fresh_var "tag_in" key;     // not passed: the logic never reads an input tag in wrap
+  body <- mir_fresh_var "body" mir_u64;  // the fields F4 never reads
+  mir_execute_func [sr, mir_term o, mir_term b, ps];
+  (st, v, a, oo, t) <- fresh_out;
+  mir_postcond {{ agrees (wrap s (packet o b pay tin body)) (packet o b pay tin body) st v a oo t }};
+};
+
+// SL-RS-E011: logic::unwrap = F4::unwrap (status, verdict, packet, and the new state).
+let unwrap_spec = do {
+  s <- fresh_state;
+  sr <- mir_alloc_mut state_ty;
+  mir_points_to sr (state_val s);
+  o <- mir_fresh_var "op" mir_u16;
+  b <- mir_fresh_var "block" mir_u16;
+  (pay, ps) <- fresh_slice "payload" N;
+  (tg, ts) <- fresh_slice "tag" 32;
+  body <- mir_fresh_var "body" mir_u64;
+  mir_execute_func [sr, mir_term o, mir_term b, ps, ts];
+  mir_points_to sr (state_val {{ (unwrap s (packet o b pay tg body)).st }});
+  (st, v, a, oo, t) <- fresh_out;
+  mir_postcond {{ agrees (unwrap s (packet o b pay tg body)) (packet o b pay tg body) st v a oo t }};
+};
+
+// SL-RS-E012: logic::note_malformed = F4::noteMalformed (status, verdict, no packet, new state).
+let note_malformed_spec = do {
+  s <- fresh_state;
+  sr <- mir_alloc_mut state_ty;
+  mir_points_to sr (state_val s);
+  mir_execute_func [sr];
+  mir_points_to sr (state_val {{ (noteMalformed s).st }});
+  (st, v, a, oo, t) <- fresh_out;
+  mir_postcond {{ (noteMalformed s).status == st /\ (noteMalformed s).verdict == v /\ a == 0 }};
+};
+
+// SL-RS-E013: logic::wipe = F4::wipe.
+let wipe_spec = do {
+  s <- fresh_state;
+  sr <- mir_alloc_mut state_ty;
+  mir_points_to sr (state_val s);
+  mir_execute_func [sr];
+  mir_points_to sr (state_val {{ wipe s }});
+};
+
+mir_verify m "f4_saw::init" [] false init_spec tactic;
+print "SL-RS-E008 init proved";
+mir_verify m "f4_saw::wrap" ovs false wrap_spec tactic;
+print "SL-RS-E009 wrap proved";
+mir_verify m "f4_saw::unwrap" ovs false unwrap_spec tactic;
+print "SL-RS-E011 unwrap proved";
+mir_verify m "f4_saw::note_malformed" ovs false note_malformed_spec tactic;
+print "SL-RS-E012 note_malformed proved";
+mir_verify m "f4_saw::wipe" ovs false wipe_spec tactic;
+print "SL-RS-E013 wipe proved";

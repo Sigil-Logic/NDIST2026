@@ -1,0 +1,18 @@
+/*
+ * The parameters of the F4 model.
+ *
+ * Payload is abstract: the model may copy a payload, compare two for equality, use the empty
+ * payload `zero`, and give one to `mac`, and nothing else.  Cryptol rejects any definition in F4.cry
+ * or F4Props.cry that reads, slices, or measures a payload, so "F4 never looks inside a payload" is
+ * checked by the typechecker, not by inspection.  README.md, "Why the payload size does not matter",
+ * uses this to carry the proofs from a small payload type to the protocol's 65,464-octet one.
+ *
+ * mac k b n P stands for MAC(k, be16(b) ‖ the first n octets of P) (D-F4-1); an AACK's tag is
+ * MAC(Kack, be16(b)), which is mac Kack b 0 zero.  Every proof leaves it uninterpreted.
+ */
+interface module F4Params where
+
+type Payload : *
+type constraint (Eq Payload, Zero Payload)
+
+mac : [32][8] -> [16] -> [16] -> Payload -> [32][8]

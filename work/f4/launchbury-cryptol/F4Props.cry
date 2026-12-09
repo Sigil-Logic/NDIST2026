@@ -1,0 +1,202 @@
+/*
+ * Properties of the F4 model, each traced to the requirement, criterion, or design decision it
+ * captures.  Proved by proofs.saw with `mac` uninterpreted, so each holds for every MAC.
+ * Identifiers: SL-CRY-Pnnn (a property), SL-CRY-Rnnn (a reachability or satisfiability check,
+ * discharged with `sat`), SL-CRY-Annn (an assumption; see README.md).
+ *
+ * Properties that need the MAC to behave as a MAC (a changed message gives a different tag) take
+ * that as an explicit hypothesis, an instance of ASSUMPTIONS.md A-01, named in the property.
+ */
+module F4Props where
+
+import interface F4Params
+import F4 { interface F4Params }
+
+// The invariant every reachable state satisfies (established by init, kept by every call).
+inv : State -> Bit
+inv s = s.wiped \/ (s.maxf >= 1 /\ (if s.aborted then s.fails == s.maxf else s.fails < s.maxf))
+
+isFail : [8] -> Bit
+isFail v = v == V_DROP \/ v == V_ABORT
+
+tagged : [16] -> Bit
+tagged op = op == OP_ADATA \/ op == OP_AACK
+
+plain : [16] -> Bit
+plain op = op == OP_DATA \/ op == OP_ACK
+
+// ------------------------------------------------------------------ initialization and the invariant
+
+// SL-CRY-P001  pqt_integ_init: auth_failure_max from 1 to PQT-PAR-07 gives a live instance with no
+// failures.
+p001_init kd ka m = 1 <= m /\ m <= 8 ==> (st.fails == 0 /\ live st /\ status == ST_OK /\ inv st
+                                /\ st.kdata == kd /\ st.kack == ka /\ st.maxf == m)
+  where (status, st) = init kd ka m
+
+// SL-CRY-P002  SL-CRY-M001, SL-CRY-M002, 07-c-api §4, PQT-REQ-311: auth_failure_max = 0 or above
+// PQT-PAR-07 (8) is refused; the result holds neither key and takes no calls.
+p002_init_refused kd ka (m : [8]) = (m == 0 \/ m > 8) ==>
+  (status == ST_E_INVALID_ARGUMENT /\ ~ live st /\ st.kdata == zero /\ st.kack == zero)
+  where (status, st) = init kd ka m
+
+// SL-CRY-P003  Every call keeps the invariant.
+p003_inv s p = inv s ==> inv (wrap s p).st /\ inv (unwrap s p).st /\ inv (noteMalformed s).st
+                         /\ inv (wipe s)
+
+// ------------------------------------------------------------------ wrap: PQT-REQ-401, 402; D-F4-1
+
+// SL-CRY-P010  PQT-REQ-401: a DATA goes out as ADATA, same block and payload, tagged
+// MAC(Kdata, be16(block) ‖ payload).
+p010_wrap_data s p = live s /\ p.op == OP_DATA ==>
+  r.status == ST_OK /\ r.pkt == { p | op = OP_ADATA, tag = mac s.kdata p.block p.plen p.payload }
+  where r = wrap s p
+
+// SL-CRY-P011  PQT-REQ-402: an ACK, ACK 0 included, goes out as AACK tagged MAC(Kack, be16(block)).
+p011_wrap_ack s p = live s /\ p.op == OP_ACK ==>
+  r.status == ST_OK /\ r.pkt == { p | op = OP_AACK, tag = mac s.kack p.block 0 zero }
+  where r = wrap s p
+
+// SL-CRY-P012  D-F4-1, pqt_integrity.h: every other packet goes out unchanged.
+p012_wrap_other s p = live s /\ ~ plain p.op ==> (wrap s p).pkt == p /\ (wrap s p).status == ST_OK
+
+// SL-CRY-P013  wrap changes no state: it is not a failure and uses no count.
+p013_wrap_state s p = (wrap s p).st == s
+
+// ------------------------------------------------------------------ unwrap: PQT-REQ-401..403; D-F4-2, D-F4-3
+
+// SL-CRY-P020  PQT-REQ-401, D-F4-2, SC-404.1: an ADATA passes exactly when its tag is
+// MAC(Kdata, be16(block) ‖ payload); otherwise the call succeeds and the packet is a failure
+// (DROP or ABORT), so a bad tag is counted, never refused or ignored.
+p020_adata_iff s p = live s /\ p.op == OP_ADATA ==>
+  r.status == ST_OK
+  /\ (if p.tag == mac s.kdata p.block p.plen p.payload then r.verdict == V_PASS else isFail r.verdict)
+  where r = unwrap s p
+
+// SL-CRY-P021  PQT-REQ-402, D-F4-2, SC-404.1: an AACK passes exactly when its tag is
+// MAC(Kack, be16(block)); otherwise the call succeeds and the packet is a failure.
+p021_aack_iff s p = live s /\ p.op == OP_AACK ==>
+  r.status == ST_OK
+  /\ (if p.tag == mac s.kack p.block 0 zero then r.verdict == V_PASS else isFail r.verdict)
+  where r = unwrap s p
+
+// SL-CRY-P022  PQT-REQ-401, 402, 07-c-api §8: what passes is the DATA or ACK inside, with the same
+// block and the same payload, the tag excluded.  F1 sees the plain packet, never the tagged one.
+// (Not PQT-REQ-407, which is about octets and the block size: README.md, "Traceability".)
+p022_pass_contents s p = live s /\ tagged p.op /\ r.verdict == V_PASS ==>
+  r.pkt == { p | op = if p.op == OP_ADATA then OP_DATA else OP_ACK, tag = zero }
+  where r = unwrap s p
+
+// SL-CRY-P023  PQT-REQ-403 (and PQT-REQ-309): a plain DATA or ACK is a failure.
+p023_plain_fails s p = live s /\ plain p.op ==> isFail (unwrap s p).verdict
+
+// SL-CRY-P024  PQT-REQ-403: a failure delivers nothing, and changes nothing but the count.
+p024_failure_silent s p = live s ==> (isFail r.verdict ==> quiet r) /\ quiet (noteMalformed s)
+  where r = unwrap s p
+        quiet x = x.pkt == noPacket /\ x.status == ST_OK /\ x.st.kdata == s.kdata
+                  /\ x.st.kack == s.kack /\ x.st.maxf == s.maxf /\ ~ x.st.wiped
+
+// SL-CRY-P025  D-F4-2, D-F4-3: ERROR, OACK, and every other opcode pass unchanged and are not counted.
+p025_others_pass s p = live s /\ ~ plain p.op /\ ~ tagged p.op ==>
+  r.verdict == V_PASS /\ r.pkt == p /\ r.st == s
+  where r = unwrap s p
+
+// SL-CRY-P027  PQT-REQ-405 (F4's share of "only base-protocol events reach F1"), 07-c-api §8: what
+// F4 passes to F1 is never a tagged packet.
+p027_pass_untagged s p = (unwrap s p).verdict == V_PASS ==> ~ tagged (unwrap s p).pkt.op
+
+// SL-CRY-P026  D-F4-2 (PQT-TR-F4-004): a packet that passes does not reset or change the count.
+p026_pass_keeps_count s p = (unwrap s p).verdict == V_PASS ==> (unwrap s p).st == s
+
+// ------------------------------------------------------------------ the failure count: PQT-REQ-404
+
+// SL-CRY-P030  PQT-SC-404.1: a failure adds one; it is ABORT exactly when it brings the count to
+// auth_failure_max, and DROP before that.
+p030_count s p = inv s /\ live s ==> ok (unwrap s p) /\ ok (noteMalformed s)
+  where ok r = isFail r.verdict ==>
+                 (r.st.fails == s.fails + 1
+                  /\ (r.verdict == V_ABORT) == (s.fails + 1 == s.maxf)
+                  /\ r.st.aborted == (r.verdict == V_ABORT))
+
+// SL-CRY-P031  PQT-SC-404.1, end to end: from init with auth_failure_max m (1 to 8, the
+// ceiling PQT-PAR-07), m consecutive failures give DROP m-1 times and then ABORT.
+p031_mth_failure kd ka (m : [8]) = (1 <= m /\ m <= 8) ==>
+  and [ zext i < m ==> (rs @ i).verdict == (if zext i + 1 == m then V_ABORT else V_DROP)
+      | i <- [0 .. 7] : [8][4] ]
+  where st0 = (init kd ka m).1
+        rs  = take`{8} (drop`{1} (iterate (\r -> noteMalformed r.st)
+                                          { st = st0, status = 0, verdict = 0, pkt = noPacket }))
+
+// SL-CRY-P032  D-F4-2, 07-c-api §4: a state that is not live (after ABORT, after wipe, or from a
+// refused init) refuses every call with E_STATE, delivers nothing, and stays as it was.
+p032_abort_terminal s p = ~ live s ==> all refusedBy [wrap s p, unwrap s p, noteMalformed s]
+  where refusedBy r = r.status == ST_E_STATE /\ r.st == s /\ r.pkt == noPacket /\ r.verdict == V_NONE
+
+// ------------------------------------------------------------------ wipe: PQT-REQ-311
+
+// SL-CRY-P040  PQT-REQ-311, 07-c-api §4 and §8: wipe zeroes both keys; afterward every call but
+// another wipe is refused, delivers nothing, and leaves the state as it was; a second wipe changes
+// nothing.
+p040_wipe s p = w.kdata == zero /\ w.kack == zero
+             /\ all refusedBy [wrap w p, unwrap w p, noteMalformed w] /\ wipe w == w
+  where w = wipe s
+        refusedBy r = r.status == ST_E_STATE /\ r.st == w /\ r.pkt == noPacket /\ r.verdict == V_NONE
+
+// ------------------------------------------------------------------ consequences of A-01
+
+// SL-CRY-P050  PQT-SC-401.1: an ADATA altered in payload or block, keeping its original tag, is not
+// passed.  This is P020 instantiated: given the other premises, the hypothesis is equivalent to the
+// conclusion, so the content is P020's (unwrap checks exactly MAC(Kdata, block ‖ payload)).  The
+// hypothesis is SL-CRY-A001, the corpus's symbolic reading of A-01: tags of distinct (key, message)
+// pairs are distinct.
+p050_altered_dropped s (p : Packet) b' n' (P' : Payload) =
+  live s /\ p.op == OP_ADATA /\ p.tag == mac s.kdata p.block p.plen p.payload
+  /\ mac s.kdata b' n' P' != mac s.kdata p.block p.plen p.payload            // A-01
+  ==> (unwrap s { p | block = b', plen = n', payload = P' }).verdict != V_PASS
+
+// SL-CRY-P051  PQT-SC-402.1 and D-F4-3: a tag taken from a real packet of one kind does not verify on
+// the other kind, so a tagged packet reflected at its sender is dropped.  Both directions:
+//   an AACK carrying the tag of any ADATA, block b and payload P of length n (n = 0 is
+//   MAC(Kdata, be16(b)), the case of PQT-TR-F4-003);
+//   an ADATA carrying the tag of any AACK, block b.
+// As with P050, the hypothesis carries the content; it is SL-CRY-A001 with SL-CRY-A003 (the two keys are
+// independent), and SL-CRY-R005 shows it can be met.
+p051_key_separation s (p : Packet) b n (P : Payload) =
+  live s
+  /\ mac s.kdata b n P != mac s.kack p.block 0 zero                                  // A001, A003
+  /\ mac s.kack b 0 zero != mac s.kdata p.block p.plen p.payload                     // A001, A003
+  ==> (unwrap s { p | op = OP_AACK, tag = mac s.kdata b n P }).verdict != V_PASS
+   /\ (unwrap s { p | op = OP_ADATA, tag = mac s.kack b 0 zero }).verdict != V_PASS
+
+// SL-CRY-P052  PQT-REQ-401, 402, and the single-packet case of PQT-REQ-405: with nothing forged,
+// unwrap undoes wrap, so F1 receives exactly the DATA or ACK the peer's F1 sent.  No hypothesis
+// about the MAC.  The one fact needed is that a plain packet carries no tag: fields not named for a
+// packet's kind are zero (07-c-api §2).
+p052_round_trip s p = live s /\ p.tag == zero /\ plain p.op ==>
+  (unwrap s (wrap s p).pkt).verdict == V_PASS /\ (unwrap s (wrap s p).pkt).pkt == p
+
+// SL-CRY-P053  As P052, across the two ends of a transfer: the sender's and the receiver's F4
+// instances share the transfer keys (D-F3-3) but keep separate failure counts and limits.
+p053_round_trip_two_ends snd rcv p =
+  live snd /\ live rcv /\ snd.kdata == rcv.kdata /\ snd.kack == rcv.kack /\ p.tag == zero /\ plain p.op
+  ==> (unwrap rcv (wrap snd p).pkt).verdict == V_PASS /\ (unwrap rcv (wrap snd p).pkt).pkt == p
+
+// ------------------------------------------------------------------ reachability and satisfiability
+
+// SL-CRY-R001..R003  Each verdict occurs from a live state, so no property above is vacuous for want
+// of it.  SL-CRY-R004, R005: the hypotheses of P050 and P051 can be met.
+r001_pass s p   = inv s /\ live s /\ (unwrap s p).verdict == V_PASS
+r002_drop s p   = inv s /\ live s /\ (unwrap s p).verdict == V_DROP
+r003_abort s p  = inv s /\ live s /\ (unwrap s p).verdict == V_ABORT
+r004_p050_hyp s (p : Packet) b' n' (P' : Payload) =
+  live s /\ p.op == OP_ADATA /\ p.tag == mac s.kdata p.block p.plen p.payload
+  /\ mac s.kdata b' n' P' != mac s.kdata p.block p.plen p.payload
+r005_p051_hyp s (p : Packet) b n (P : Payload) = live s
+  /\ mac s.kdata b n P != mac s.kack p.block 0 zero
+  /\ mac s.kack b 0 zero != mac s.kdata p.block p.plen p.payload
+
+// ------------------------------------------------------------------ check on the proof set-up
+
+// SL-CRY-U001  True of the stand-in MAC, false of most functions.  proofs.saw expects it NOT to prove
+// with `mac` uninterpreted; if it proved, `mac` would have been unfolded and the proofs would be
+// about the stand-in alone.
+u001_standin_only (k : Key) = mac k 1 0 zero != mac k 2 0 zero

@@ -1,0 +1,47 @@
+// Proves every property in F4Props.cry with `mac` uninterpreted: each holds for every MAC.
+// Not run directly: run.sh makes a monomorphic copy of the model at a small payload size, imports
+// it, then includes this.
+// Solver: Bitwuzla through What4.  See README.md, "Solver".
+
+// SL-CRY-U001: `mac` really is uninterpreted.  A property that the stand-in MAC satisfies but an
+// arbitrary function need not must FAIL; if it proved, the proofs below would be about the stand-in.
+print "SL-CRY-U001 mac is uninterpreted (expect a counterexample)";
+u001 <- prove (w4_unint_bitwuzla ["mac"]) {{ u001_standin_only }};
+caseProofResult u001 (\_ -> fail "SL-CRY-U001: proved, so mac was interpreted")
+                     (\_ -> print "  counterexample found: mac is uninterpreted");
+
+let U = w4_unint_bitwuzla ["mac"];
+let prove_id id t = do { print id; time (prove_print U t); return (); };
+let sat_id id t = do { print id; r <- time (sat U t); print r; return (); };
+
+prove_id "SL-CRY-P001 init" {{ p001_init }};
+prove_id "SL-CRY-P002 init with auth_failure_max 0 or above 8 is refused and holds no keys (SL-CRY-M001, M002, PQT-REQ-311)" {{ p002_init_refused }};
+prove_id "SL-CRY-P003 the invariant is kept" {{ p003_inv }};
+prove_id "SL-CRY-P010 wrap DATA (PQT-REQ-401)" {{ p010_wrap_data }};
+prove_id "SL-CRY-P011 wrap ACK (PQT-REQ-402)" {{ p011_wrap_ack }};
+prove_id "SL-CRY-P012 wrap others unchanged (D-F4-1)" {{ p012_wrap_other }};
+prove_id "SL-CRY-P013 wrap changes no state" {{ p013_wrap_state }};
+prove_id "SL-CRY-P020 ADATA passes iff its tag verifies, else a failure (PQT-REQ-401, SC-404.1)" {{ p020_adata_iff }};
+prove_id "SL-CRY-P021 AACK passes iff its tag verifies, else a failure (PQT-REQ-402, SC-404.1)" {{ p021_aack_iff }};
+prove_id "SL-CRY-P022 what passes is the packet inside (PQT-REQ-401, 402; 07-c-api §8)" {{ p022_pass_contents }};
+prove_id "SL-CRY-P023 plain DATA, ACK fail (PQT-REQ-403)" {{ p023_plain_fails }};
+prove_id "SL-CRY-P024 a failure is silent (PQT-REQ-403)" {{ p024_failure_silent }};
+prove_id "SL-CRY-P025 others pass, uncounted (D-F4-2, D-F4-3)" {{ p025_others_pass }};
+prove_id "SL-CRY-P027 nothing tagged is passed to F1 (PQT-REQ-405, 07-c-api §8)" {{ p027_pass_untagged }};
+prove_id "SL-CRY-P026 a pass keeps the count (D-F4-2)" {{ p026_pass_keeps_count }};
+prove_id "SL-CRY-P030 the count (PQT-SC-404.1)" {{ p030_count }};
+prove_id "SL-CRY-P031 the m-th failure aborts, m = 1..8 (PQT-SC-404.1)" {{ p031_mth_failure }};
+prove_id "SL-CRY-P032 a state that is not live refuses every call, unchanged (D-F4-2, 07-c-api §4)" {{ p032_abort_terminal }};
+prove_id "SL-CRY-P040 wipe (PQT-REQ-311)" {{ p040_wipe }};
+prove_id "SL-CRY-P050 altered ADATA not passed (PQT-SC-401.1, A-01)" {{ p050_altered_dropped }};
+prove_id "SL-CRY-P051 key separation (PQT-SC-402.1, D-F4-3, A-01)" {{ p051_key_separation }};
+prove_id "SL-CRY-P052 round trip (PQT-REQ-401, 402, 405 single packet)" {{ p052_round_trip }};
+prove_id "SL-CRY-P053 round trip, sender and receiver instances (PQT-REQ-401, 402, 405)" {{ p053_round_trip_two_ends }};
+
+sat_id "SL-CRY-R001 PASS is reachable" {{ r001_pass }};
+sat_id "SL-CRY-R002 DROP is reachable" {{ r002_drop }};
+sat_id "SL-CRY-R003 ABORT is reachable" {{ r003_abort }};
+sat_id "SL-CRY-R004 P050's hypothesis is satisfiable" {{ r004_p050_hyp }};
+sat_id "SL-CRY-R005 P051's hypothesis is satisfiable" {{ r005_p051_hyp }};
+
+print "F4: all properties proved for every MAC; every verdict reachable; every hypothesis satisfiable";

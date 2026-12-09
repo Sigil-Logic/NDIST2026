@@ -1,0 +1,11 @@
+name = "f4"
+defaultTargets = ["F4Props", "TraceInst"]
+
+[[lean_lib]]
+name = "F4"
+
+[[lean_lib]]
+name = "F4Props"
+
+[[lean_lib]]
+name = "TraceInst"
