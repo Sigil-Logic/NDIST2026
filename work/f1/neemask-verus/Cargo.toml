@@ -1,0 +1,7 @@
+[workspace]
+resolver = "2"
+members = ["core", "udp"]
+
+[workspace.lints.rust]
+# Verus turns on cfg(verus_only) while verifying; plain cargo builds never do.
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(verus_only)'] }
